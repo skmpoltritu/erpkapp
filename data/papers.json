@@ -1,0 +1,206 @@
+{
+ "C01": {
+  "KT": [
+   "Persediaan Penyelenggaraan Ladang Poltri",
+   "Kaedah Penyelenggaraan Ladang Poltri",
+   "Persediaan Reban Poltri Kosong",
+   "Kaedah Persediaan Reban Poltri Kosong",
+   "Rawatan Air Minuman Poltri",
+   "Sistem Bekalan Air dan Asas Peralatan Elektrik Ladang Poltri"
+  ],
+  "KK": [
+   "Lakukan Penyelenggaraan Sistem Pencahayaan Dan Ventilasi",
+   "Lakukan Penyelenggaraan Sistem Minuman Poltri",
+   "Lakukan Penyelenggaraan Sistem Makanan Poltri",
+   "Lakukan Pemusnahan Makhluk Perosak Di Reban Poltri",
+   "Lakukan Sanitasi Reban Poltri Kosong",
+   "Lakukan Pembersihan Reban Poltri Kosong",
+   "Lakukan Rawatan Air Minuman Poltri",
+   "Lakukan Penyelenggaraan Asas Peralatan Elektrik Ladang Poltri",
+   "Lakukan Penyelenggaraan Sistem Bekalan Air Ladang Poltri"
+  ],
+  "src": "4. JADUAL PEMBAHAGIAN WIM C01.docx"
+ },
+ "C02": {
+  "KT": [
+   "Proses Perindukan Anak Poltri",
+   "Bahan Nyah Kuman Perindukan Anak Poltri",
+   "Kelengkapan Perindukan Anak Poltri",
+   "Prosedur Penyediaan Air Minuman dan Supplement",
+   "Supplement Semasa Perindukan Anak Poltri",
+   "Prosedur Kemasukan Anak Poltri",
+   "Pemantauan Perindukan Anak Poltri",
+   "Persediaan Pemotongan Paruh Anak Poltri",
+   "Prosedur Pemotongan Paruh Anak Poltri",
+   "Pasca Perindukan Anak Poltri"
+  ],
+  "KK": [
+   "Lakukan Persediaan Alat Perindukan Anak Poltri",
+   "Terima Kemasukan Anak Poltri (Day Old Chick)",
+   "Lakukan Pemantauan Perindukan",
+   "Lakukan Pemotongan Paruh Anak Poltri",
+   "Lakukan Aktiviti Pasca Perindukan"
+  ],
+  "src": "5. JADUAL PEMBANGUNAN WIM C02.docx"
+ },
+ "C03": {
+  "KT": [
+   "Program Pemberian Makanan dan Minuman Pembesaran Anak Poltri",
+   "Kaedah Pemberian Makanan dan Minuman Pembesaran Anak Poltri",
+   "Sistem Pencahayaan dan Ventilasi Reban Pembesaran Anak Poltri",
+   "Pemantauan Berat Badan Poltri",
+   "Keseragaman/Uniformity Poltri",
+   "Pemindahan Poltri",
+   "Penggredan Poltri"
+  ],
+  "KK": [
+   "Lakukan Program Pemberian Makanan dan Minuman Pembesaran Anak Poltri",
+   "Kendali Sistem Pencahayaan dan Ventilasi Reban Pembesaran Anak Poltri",
+   "Lakukan Pemantauan Berat Badan Poltri",
+   "Lakukan Pemindahan Poltri",
+   "Lakukan Penggredan Poltri"
+  ],
+  "src": "5. JADUAL PEMBAHAGIAN WIM  C03-v1.pdf"
+ },
+ "C04": {
+  "KT": [
+   "Program Pemberian Makanan Dan Minuman Poltri",
+   "Kaedah Pemberian Makanan Dan Minuman Poltri",
+   "Sistem Pencahayaan Reban Poltri Produksi",
+   "Sistem Ventilasi Reban Poltri Produksi",
+   "Persediaan Aktiviti Penggantian Pejantan Poltri Produksi/Baka",
+   "Penggantian Pejantan Poltri Produksi/Baka",
+   "Pemantauan Berat Badan Poltri Produksi/Baka"
+  ],
+  "KK": [
+   "Lakukan Program Pemberian Makanan Dan Minuman Poltri",
+   "Kendali Sistem Pencahayaan dan Ventilasi Reban Poltri Produksi",
+   "Lakukan Aktiviti Penggantian Pejantan Poltri Produksi/ Baka",
+   "Lakukan Pemantauan Berat Badan Poltri Produksi/ Baka"
+  ],
+  "src": "5. JADUAL PEMBAHAGIAN WIM C04.docx"
+ },
+ "C05": {
+  "KT": [
+   "Pengutipan Telur Sajian",
+   "Penggredan Telur Sajian",
+   "Pengutipan Telur Tetasan"
+  ],
+  "KK": [
+   "Lakukan Aktiviti Pengutipan Telur Sajian (Manual)",
+   "Lakukan Aktiviti Pengutipan Telur Sajian (Semi Automatik /Automatik)",
+   "Lakukan Penggredan Telur Sajian",
+   "Lakukan Aktiviti Pengutipan Telur Tetasan (Manual)",
+   "Lakukan Aktiviti Pengutipan Telur Tetasan (Semi Automatik /Automatik)"
+  ],
+  "src": "5. JADUAL PEMBAHAGIAN WIM C05.docx"
+ },
+ "C06": {
+  "KT": [
+   "Persediaan Proses Penjualan Pedaging",
+   "Proses Penjualan Pedaging",
+   "Proses Penakaian Penelur/Baka",
+   "Rekod Jualan Dan Penakaian Hasil Poltri"
+  ],
+  "KK": [
+   "Lakukan Proses Penjualan Pedaging",
+   "Lakukan Proses Penakaian Penelur/Baka",
+   "Sediakan Rekod Penjualan Dan Penakaian Hasil Poltri"
+  ],
+  "src": "5. JADUAL PEMBAHAGIAN WIM C06.docx"
+ },
+ "C07": {
+  "KT": [
+   "Penerimaan Telur Tetasan",
+   "Fumigasi Telur Tetasan",
+   "Kaedah Fumigasi Telur Tetasan",
+   "Pemilihan Telur Tetasan",
+   "Penyimpanan Telur Tetasan",
+   "Proses Pengeraman Telur Tetasan",
+   "Pendianan Dan Pemindahan Telur Tetasan",
+   "Proses Penetasan(Hatching)",
+   "Pemilihan Anak Poltri",
+   "Vaksinasi Anak Poltri Sehari(DOC)",
+   "Penghantaran Anak Poltri",
+   "Pembersihan Peralatan Dan Ruang Tempat Penetasan"
+  ],
+  "KK": [
+   "Lakukan Penerimaan Telur Tetasan",
+   "Lakukan Fumigasi Telur Tetasan",
+   "Lakukan Pemilihan Telur Tetasan",
+   "Lakukan Penyimpanan Telur Tetasan",
+   "Laksanakan Proses Pengeraman Telur Tetasan",
+   "Laksanakan Proses Pendianan (Candling) dan Pemindahan Telur Tetasan",
+   "Lakukan Proses Penetasan (Hatching)",
+   "Lakukan Pemilihan Anak Poltri (Day Old Chick)",
+   "Lakukan Aktiviti Vaksinasi Anak Poltri Sehari (DOC)",
+   "Lakukan Proses Penyediaan Untuk Penghantaran Anak Poltri",
+   "Bersihkan Peralatan Dan Ruang Tempat Penetasan"
+  ],
+  "src": "5. JADUAL PEMBANGUNAN WIM C07.docx"
+ },
+ "C08": {
+  "KT": [
+   "Nyah Kuman Personel dan Kenderaan",
+   "Kawalan Makhluk Perosak Ladang Poltri",
+   "Penyelenggaraan Parit dan Pagar Ladang Poltri"
+  ],
+  "KK": [
+   "Lakukan Nyah Kuman Personel dan Kenderaan",
+   "Laksanakan Kawalan Makhluk Perosak Ladang Poltri",
+   "Laksanakan Penyelenggaraan Parit Ladang Poltri",
+   "Laksanakan Penyelenggaraan Pagar Ladang Poltri"
+  ],
+  "src": "5. JADUAL PEMBANGUNAN WIM C08.docx"
+ },
+ "C09": {
+  "KT": [
+   "Sisa Pepejal Ladang Poltri dan Tempat Penetasan",
+   "Sisa Cecair Ladang Poltri dan Tempat Penetasan",
+   "Proses Pembuatan Baja Tinja Poltri",
+   "Rekod Pembuatan Baja Tinja Poltri"
+  ],
+  "KK": [
+   "Lakukan Aktiviti Pengurusan Sisa Pepejal Ladang Poltri dan Tempat Penetasan",
+   "Lakukan Aktiviti Pengurusan Sisa Cecair Ladang Poltri dan Tempat Penetasan",
+   "Lakukan Proses Pembuatan Baja Tinja Poltri"
+  ],
+  "src": "5. JADUAL PEMBAHAGIAN WIM C09-v1.docx"
+ },
+ "C10": {
+  "KT": [
+   "Gejala Penyakit Poltri",
+   "Rawatan Penyakit Poltri",
+   "Penakaian dan Pelupusan Poltri",
+   "Persediaan Vaksinasi Poltri",
+   "Prosedur Pemvaksinan Poltri",
+   "Persampelan Rutin Poltri",
+   "Prosedur Persampelan Rutin Poltri"
+  ],
+  "KK": [
+   "Lakukan Rawatan Penyakit Poltri",
+   "Lakukan Penakaian dan Pelupusan Poltri",
+   "Lakukan Vaksinasi Poltri",
+   "Lakukan Persampelan Rutin Poltri"
+  ],
+  "src": "5. JADUAL PEMBANGUNAN WIM C10-v1.docx"
+ },
+ "C11": {
+  "KT": [
+   "Jadual Kerja Harian Pekerja Ladang Poltri",
+   "Stok Inventori Ladang Poltri",
+   "Kebersihan Ladang Poltri",
+   "Operasi Biosekuriti Ladang Poltri",
+   "Kebajikan Dan Disiplin Pekerja Ladang Poltri"
+  ],
+  "KK": [
+   "Sediakan Jadual Kerja Harian Pekerja Ladang Poltri",
+   "Kawal Stok Inventori Ladang Poltri",
+   "Pantau Kebersihan Ladang Poltri",
+   "Kawal Selia Operasi Biosekuriti Ladang Poltri",
+   "Kawal Selia Kebajikan Pekerja Ladang Poltri",
+   "Pantau Disiplin Pekerja Ladang Poltri"
+  ],
+  "src": "5. JADUAL PEMBAHAGIAN WIM C11-v1.docx"
+ }
+}
