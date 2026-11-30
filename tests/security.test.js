@@ -1,0 +1,102 @@
+// Ujian keselamatan STATIK untuk halaman hadapan. Jalankan: node tests/security.test.js
+// Memastikan CSP sepadan dengan skrip inline sebenar (jika skrip diubah tanpa mengemas kini hash, ujian ini GAGAL),
+// tiada sink berbahaya, token tidak bocor melalui URL, dan konfigurasi index.html serta guard.js tidak tersasar.
+const fs = require('fs'), crypto = require('crypto'), path = require('path');
+const root = path.join(__dirname, '..');
+const read = f => fs.readFileSync(path.join(root, f), 'utf8');
+
+let pass = 0, fail = 0;
+function check(name, cond, extra) {
+  if (cond) { pass++; console.log('PASS  ' + name); }
+  else { fail++; console.log('FAIL  ' + name + (extra ? '  -> ' + extra : '')); }
+}
+
+const pages = { 'index.html': read('index.html'), 'dashboard.html': read('dashboard.html') };
+const guard = read('assets/guard.js');
+
+const sha = t => 'sha256-' + crypto.createHash('sha256').update(t, 'utf8').digest('base64');
+const inlineScripts = h => [...h.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
+const cspOf = h => { const m = h.match(/<meta http-equiv="Content-Security-Policy" content="([^"]*)">/g); return m; };
+function parseCsp(str) {
+  const d = {};
+  str.split(';').map(s => s.trim()).filter(Boolean).forEach(s => { const [k, ...v] = s.split(/\s+/); d[k] = v; });
+  return d;
+}
+
+for (const [name, html] of Object.entries(pages)) {
+  const metas = cspOf(html);
+  check(name + ': tepat satu meta CSP', metas && metas.length === 1);
+  if (!metas || metas.length !== 1) continue;
+  const csp = parseCsp(metas[0].match(/content="([^"]*)"/)[1]);
+
+  const cspPos = html.indexOf('Content-Security-Policy');
+  const firstScript = html.search(/<script/);
+  const firstStyle = html.search(/<style|<link/);
+  check(name + ': CSP diletakkan sebelum sebarang <script>/<style>/<link>', cspPos > 0 && cspPos < firstScript && cspPos < firstStyle);
+
+  check(name + ": default-src 'none'", JSON.stringify(csp['default-src']) === '["\'none\'"]');
+  check(name + ": object-src 'none'", JSON.stringify(csp['object-src']) === '["\'none\'"]');
+  check(name + ": base-uri 'none'", JSON.stringify(csp['base-uri']) === '["\'none\'"]');
+  check(name + ": form-action 'none'", JSON.stringify(csp['form-action']) === '["\'none\'"]');
+
+  const ss = csp['script-src'] || [];
+  check(name + ": script-src tanpa 'unsafe-inline'/'unsafe-eval'/wildcard/data:/http:",
+    !ss.some(t => /unsafe-inline|unsafe-eval|^\*$|^data:|^http:|\*\./.test(t)), ss.join(' '));
+
+  const wantHashes = inlineScripts(html).map(sha).sort();
+  const haveHashes = ss.filter(t => /^'sha256-/.test(t)).map(t => t.slice(1, -1)).sort();
+  check(name + ': hash CSP sepadan TEPAT dengan skrip inline (' + wantHashes.length + ' skrip)',
+    JSON.stringify(wantHashes) === JSON.stringify(haveHashes),
+    'dijangka=' + JSON.stringify(wantHashes) + ' ada=' + JSON.stringify(haveHashes));
+
+  const extScripts = [...html.matchAll(/<script[^>]*\ssrc="([^"]+)"/g)].map(m => m[1]);
+  check(name + ': skrip luar hanya fail sendiri atau Google Identity Services',
+    extScripts.every(s => /^assets\/[a-z-]+\.js$/.test(s) || s === 'https://accounts.google.com/gsi/client'), extScripts.join(','));
+
+  const cs = (csp['connect-src'] || []).join(' ');
+  check(name + ': connect-src hanya GAS (+GIS pada halaman log masuk)',
+    /script\.google\.com/.test(cs) && !/\*|http:|'self'/.test(cs), cs);
+
+  const noScripts = html.replace(/<script[\s\S]*?<\/script>/g, '').replace(/<style[\s\S]*?<\/style>/g, '');
+  check(name + ': tiada atribut pengendali peristiwa inline (onclick= dsb.)', !/\son[a-z]+\s*=\s*["']/i.test(noScripts));
+  check(name + ': meta referrer = no-referrer', /<meta name="referrer" content="no-referrer">/.test(html));
+
+  const allJs = inlineScripts(html).join('\n');
+  const sinks = /\.innerHTML|\.outerHTML|insertAdjacentHTML|document\.write|\beval\s*\(|new Function\s*\(|javascript:/;
+  check(name + ': tiada sink berbahaya dalam skrip inline', !sinks.test(allJs));
+  check(name + ': tiada rahsia (client_secret / GOCSPX-)', !/client_secret|GOCSPX-/i.test(html));
+}
+
+/* dashboard: guard dimuatkan paling awal */
+{
+  const h = pages['dashboard.html'];
+  const g = h.indexOf('<script src="assets/guard.js"></script>');
+  check('dashboard.html: guard.js dimuatkan dan mendahului skrip inline', g > 0 && g < h.search(/<script>/));
+}
+
+/* guard.js */
+check('guard.js: tiada sink berbahaya', !/\.innerHTML|\.outerHTML|insertAdjacentHTML|document\.write|\beval\s*\(|new Function\s*\(/.test(guard));
+check('guard.js: tidak membaca location.search/hash (tiada open redirect / token dalam URL)', !/location\.(search|hash|href\s*=)/.test(guard));
+check('guard.js: peralihan hanya ke LOGIN_URL pemalar', (guard.match(/location\.replace\(([^)]*)\)/g) || []).every(x => x === 'location.replace(CFG.LOGIN_URL)'));
+check('guard.js: token tidak di-console.log', !/console\.\w+\([^)]*(tok|token|sessionToken)/i.test(guard));
+check('guard.js: credentials omit + referrerPolicy no-referrer', /credentials:\s*'omit'/.test(guard) && /referrerPolicy:\s*'no-referrer'/.test(guard));
+check('guard.js: anti-clickjacking (window.top !== window.self)', /window\.top\s*!==\s*window\.self/.test(guard));
+check('guard.js: sessionStorage sahaja (bukan localStorage/cookie)', !/localStorage|document\.cookie/.test(guard));
+
+/* Konfigurasi konsisten antara index.html dan guard.js */
+{
+  const idx = pages['index.html'];
+  const a = (idx.match(/API_URL:\s*'([^']*)'/) || [])[1];
+  const b = (guard.match(/API_URL:\s*'([^']*)'/) || [])[1];
+  check('API_URL index.html == guard.js (tiada tersasar)', !!a && a === b, a + ' vs ' + b);
+  check('API_URL ialah https://script.google.com/macros/s/.../exec', /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(a || ''));
+  const ka = (idx.match(/SESSION_KEY:\s*'([^']*)'/) || [])[1];
+  const kb = (guard.match(/SESSION_KEY:\s*'([^']*)'/) || [])[1];
+  check('SESSION_KEY index.html == guard.js', !!ka && ka === kb);
+  check("index.html: peralihan selepas log masuk ialah pemalar 'dashboard.html'",
+    (idx.match(/location\.replace\(([^)]*)\)/g) || []).length === 2 &&
+    (idx.match(/location\.replace\(([^)]*)\)/g) || []).every(x => x === "location.replace('dashboard.html')"));
+}
+
+console.log('\n' + pass + ' PASS, ' + fail + ' FAIL');
+process.exit(fail ? 1 : 0);
