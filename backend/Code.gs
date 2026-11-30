@@ -1,8 +1,10 @@
 /**
  * eRPK — Backend log masuk (Google Apps Script)
  *
- * Skop versi ini: SAHKAN Google ID token -> semak USERS (mesti ACTIVE) -> keluarkan sesi.
+ * Skop versi ini: SAHKAN Google ID token -> semak USERS (mesti ACTIVE) -> keluarkan sesi,
+ * serta urus pengguna (users.list / users.create / users.update) untuk SUPERADMIN sahaja.
  * Tiada kata laluan disimpan. Tiada pengiraan markah di sini.
+ * user_id TIDAK PERNAH dinomborkan semula atau digunakan semula; sesi diikat pada google_subject_id.
  * Keputusan Owner: akaun @gmail dibenarkan. Pintu sebenar = rekod ACTIVE dalam USERS.
  * CONFIG.ALLOWED_DOMAIN sengaja TIDAK digunakan.
  *
@@ -16,6 +18,9 @@ var ERPK = {
   SESSION_TTL_SEC: 6 * 60 * 60, // had maksimum CacheService = 6 jam
   TZ: 'Asia/Kuala_Lumpur',
   ROLES: ['TEACHER', 'ADMIN', 'SUPERADMIN'],
+  STATUSES: ['ACTIVE', 'INACTIVE'],
+  NAME_MAX: 80,
+  DENIED_AUDIT_THROTTLE_SEC: 600, // satu baris ACCESS_DENIED seorang pengguna setiap 10 minit (elak banjir AUDIT_LOG)
   ISSUERS: ['accounts.google.com', 'https://accounts.google.com'],
   USERS_HEADER: ['user_id', 'google_subject_id', 'email', 'display_name', 'role_code',
                  'status', 'created_by', 'created_at', 'updated_by', 'updated_at'],
@@ -37,6 +42,9 @@ function doPost(e) {
       case 'login':  out = handleLogin_(req);  break;
       case 'me':     out = handleMe_(req);     break;
       case 'logout': out = handleLogout_(req); break;
+      case 'users.list':   out = handleUsersList_(req);   break;
+      case 'users.create': out = handleUsersCreate_(req); break;
+      case 'users.update': out = handleUsersUpdate_(req); break;
       default:       out = fail_('BAD_REQUEST');
     }
   } catch (err) {
@@ -90,7 +98,189 @@ function handleLogout_(req) {
   return { ok: true };
 }
 
+/* ───────────── Urus pengguna (SUPERADMIN sahaja; semakan di SERVER, bukan di pelayar) ───────────── */
+
+function requireSuperadmin_(req) {
+  var user = getSession_(req.sessionToken);
+  if (!user) return { ok: false, res: fail_('SESSION_INVALID') };
+  if (str_(user.role_code) !== 'SUPERADMIN') {
+    auditDenied_(user, req.action);
+    return { ok: false, res: fail_('FORBIDDEN') };
+  }
+  return { ok: true, actor: user };
+}
+
+function handleUsersList_(req) {
+  var a = requireSuperadmin_(req);
+  if (!a.ok) return a.res;
+  var rows = usersTable_().rows.slice().sort(function (x, y) { return str_(x.user_id) < str_(y.user_id) ? -1 : 1; });
+  return { ok: true, users: rows.map(adminUser_) };
+}
+
+function handleUsersCreate_(req) {
+  var a = requireSuperadmin_(req);
+  if (!a.ok) return a.res;
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var t = usersTable_();                                   // baca semula DALAM kunci
+    var actor = activeSuperadmin_(t.rows, a.actor.user_id);  // peranan mungkin berubah sejak semakan awal
+    if (!actor) return fail_('FORBIDDEN');
+    var d = evaluateNewUser_(req, t.rows);
+    if (!d.ok) return fail_(d.code, d.field);
+    var userId = nextUserId_(t.rows);
+    var now = isoNow_();
+    t.sheet.appendRow([userId, '', d.email, d.displayName, d.role, 'ACTIVE', str_(actor.user_id), now, str_(actor.user_id), now]);
+    try {
+      auditChange_(actor, 'USER_CREATED', userId, '', d.role, 'Pengguna ditambah oleh SUPERADMIN: ' + d.email);
+    } catch (err) {
+      var again = usersTable_().rows.filter(function (u) { return str_(u.user_id) === userId; })[0];
+      if (again) t.sheet.deleteRow(again._row);              // gulung balik: tiada perubahan tanpa jejak audit
+      throw err;
+    }
+    var created = usersTable_().rows.filter(function (u) { return str_(u.user_id) === userId; })[0];
+    return { ok: true, user: adminUser_(created) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleUsersUpdate_(req) {
+  var a = requireSuperadmin_(req);
+  if (!a.ok) return a.res;
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var t = usersTable_();
+    var actor = activeSuperadmin_(t.rows, a.actor.user_id);
+    if (!actor) return fail_('FORBIDDEN');
+    var d = evaluateUserUpdate_(actor, t.rows, req);
+    if (!d.ok) return fail_(d.code, d.field);
+    if (d.changes.length === 0) return { ok: true, changed: false, user: adminUser_(d.target) };
+
+    var col = function (name) { return t.header.indexOf(name) + 1; };
+    var applied = [];
+    try {
+      d.changes.forEach(function (c) {
+        var cell = t.sheet.getRange(d.target._row, col(c.column));
+        if (c.column === 'display_name') cell.setNumberFormat('@');
+        cell.setValue(c.newValue);
+        applied.push(c);
+      });
+      t.sheet.getRange(d.target._row, col('updated_by')).setValue(str_(actor.user_id));
+      t.sheet.getRange(d.target._row, col('updated_at')).setValue(isoNow_());
+      d.changes.forEach(function (c) {
+        auditChange_(actor, c.action, str_(d.target.user_id), c.oldValue, c.newValue, c.reason);
+      });
+    } catch (err) {
+      applied.forEach(function (c) { t.sheet.getRange(d.target._row, col(c.column)).setValue(c.oldValue); });
+      throw err;                                             // gulung balik: tiada perubahan tanpa jejak audit
+    }
+    var fresh = usersTable_().rows.filter(function (u) { return str_(u.user_id) === str_(d.target.user_id); })[0];
+    return { ok: true, changed: true, user: adminUser_(fresh) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 /* ───────────── Logik keputusan (fungsi tulen, diuji di luar GAS) ───────────── */
+
+var EMAIL_RE = /^[a-z0-9][a-z0-9._%+\-]{0,63}@[a-z0-9](?:[a-z0-9.\-]{0,251}[a-z0-9])?\.[a-z]{2,24}$/;
+
+function cleanName_(v) {
+  if (typeof v !== 'string') return null;
+  var s = v.replace(/\s+/g, ' ').trim();
+  if (!s || s.length > ERPK.NAME_MAX) return null;
+  if (/[\u0000-\u001F\u007F<>]/.test(s)) return null;
+  if (/^[=+\-@]/.test(s)) return null;                       // elak suntikan formula Sheets
+  return s;
+}
+
+/** @return {{ok:boolean, code?:string, field?:string, email?:string, displayName?:string, role?:string}} */
+function evaluateNewUser_(input, users) {
+  input = input || {};
+  var email = typeof input.email === 'string' ? input.email.trim().toLowerCase() : '';
+  if (!email || email.length > 254 || !EMAIL_RE.test(email) || /\.\./.test(email)) return { ok: false, code: 'VALIDATION', field: 'email' };
+  var name = cleanName_(input.displayName);
+  if (name === null) return { ok: false, code: 'VALIDATION', field: 'displayName' };
+  if (typeof input.role !== 'string' || ERPK.ROLES.indexOf(input.role) < 0) return { ok: false, code: 'VALIDATION', field: 'role' };
+  var dup = users.some(function (u) { return str_(u.email).toLowerCase() === email; });
+  if (dup) return { ok: false, code: 'EMAIL_EXISTS' };
+  return { ok: true, email: email, displayName: name, role: input.role };
+}
+
+/** user_id baharu = nombor tertinggi + 1. Tidak pernah menomborkan semula atau menggunakan semula ID. */
+function nextUserId_(users) {
+  var max = 0;
+  users.forEach(function (u) {
+    var m = /^USR-(\d+)$/.exec(str_(u.user_id));
+    if (m) max = Math.max(max, parseInt(m[1], 10));
+  });
+  return 'USR-' + ('000000' + (max + 1)).slice(-6);
+}
+
+function activeSuperadmin_(users, userId) {
+  var u = users.filter(function (r) { return str_(r.user_id) === str_(userId); })[0];
+  return u && str_(u.status) === 'ACTIVE' && str_(u.role_code) === 'SUPERADMIN' ? u : null;
+}
+
+/**
+ * @param {Object} actor  Baris USERS milik SUPERADMIN yang memanggil
+ * @param {Array<Object>} users
+ * @param {Object} input  {userId, role?, status?, displayName?}
+ * @return {{ok:boolean, code?:string, field?:string, target?:Object, changes?:Array<Object>}}
+ */
+function evaluateUserUpdate_(actor, users, input) {
+  input = input || {};
+  var userId = typeof input.userId === 'string' ? input.userId.trim() : '';
+  if (!/^USR-\d{6,}$/.test(userId)) return { ok: false, code: 'VALIDATION', field: 'userId' };
+  var matches = users.filter(function (u) { return str_(u.user_id) === userId; });
+  if (matches.length === 0) return { ok: false, code: 'USER_NOT_FOUND' };
+  if (matches.length > 1) return { ok: false, code: 'DUPLICATE_USER' };
+  var target = matches[0];
+  var self = str_(target.user_id) === str_(actor.user_id);
+  var has = function (k) { return Object.prototype.hasOwnProperty.call(input, k) && input[k] !== undefined; };
+  var changes = [];
+
+  if (!has('role') && !has('status') && !has('displayName')) return { ok: false, code: 'VALIDATION', field: 'changes' };
+
+  if (has('role')) {
+    if (typeof input.role !== 'string' || ERPK.ROLES.indexOf(input.role) < 0) return { ok: false, code: 'VALIDATION', field: 'role' };
+    if (input.role !== str_(target.role_code)) {
+      if (self) return { ok: false, code: 'SELF_CHANGE' };
+      changes.push({ column: 'role_code', action: 'ROLE_CHANGED', oldValue: str_(target.role_code), newValue: input.role,
+        reason: 'Peranan ditukar oleh SUPERADMIN melalui skrin Urus Pengguna' });
+    }
+  }
+  if (has('status')) {
+    if (typeof input.status !== 'string' || ERPK.STATUSES.indexOf(input.status) < 0) return { ok: false, code: 'VALIDATION', field: 'status' };
+    if (input.status !== str_(target.status)) {
+      if (self) return { ok: false, code: 'SELF_CHANGE' };
+      changes.push({ column: 'status', action: 'STATUS_CHANGED', oldValue: str_(target.status), newValue: input.status,
+        reason: 'Status ditukar oleh SUPERADMIN melalui skrin Urus Pengguna' });
+    }
+  }
+  if (has('displayName')) {
+    var name = cleanName_(input.displayName);
+    if (name === null) return { ok: false, code: 'VALIDATION', field: 'displayName' };
+    if (name !== str_(target.display_name)) {
+      changes.push({ column: 'display_name', action: 'NAME_CHANGED', oldValue: str_(target.display_name), newValue: name,
+        reason: 'Nama paparan ditukar oleh SUPERADMIN melalui skrin Urus Pengguna' });
+    }
+  }
+
+  // Invarian: mesti sentiasa ada sekurang-kurangnya seorang SUPERADMIN yang ACTIVE
+  var after = users.map(function (u) {
+    if (u !== target) return u;
+    var c = Object.assign({}, u);
+    changes.forEach(function (ch) { if (ch.column === 'role_code') c.role_code = ch.newValue; if (ch.column === 'status') c.status = ch.newValue; });
+    return c;
+  });
+  var count = function (list) { return list.filter(function (u) { return str_(u.status) === 'ACTIVE' && str_(u.role_code) === 'SUPERADMIN'; }).length; };
+  if (changes.length && count(after) === 0) return { ok: false, code: 'LAST_SUPERADMIN' };
+
+  return { ok: true, target: target, changes: changes };
+}
 
 /**
  * @param {Object|null} claims  Tuntutan token yang telah disahkan Google (tokeninfo)
@@ -156,7 +346,8 @@ function createSession_(user) {
   var token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, ''); // 64 aksara
   CacheService.getScriptCache().put(
     sessKey_(token),
-    JSON.stringify({ user_id: user.user_id, iat: nowSec_() }),
+    // Ikat sesi pada user_id DAN google_subject_id: jika baris USERS diubah/dinomborkan semula, sesi lama tidak sah
+    JSON.stringify({ user_id: user.user_id, sub: str_(user.google_subject_id), iat: nowSec_() }),
     ERPK.SESSION_TTL_SEC
   );
   return token;
@@ -172,6 +363,8 @@ function getSession_(token) {
   var rows = usersTable_().rows;
   var user = rows.filter(function (u) { return str_(u.user_id) === str_(sess.user_id); })[0];
   if (!user || str_(user.status) !== 'ACTIVE' || ERPK.ROLES.indexOf(str_(user.role_code)) < 0) return null;
+  // Gagal-tutup: sesi tanpa subject (dikeluarkan sebelum pengikatan ini wujud) atau subject tidak sepadan ditolak
+  if (!str_(sess.sub) || str_(sess.sub) !== str_(user.google_subject_id)) return null;
   return user;
 }
 
@@ -232,6 +425,11 @@ function bindSubject_(user, sub) {
 }
 
 function audit_(user, action, oldValue, reason) {
+  auditChange_(user, action, str_(user.user_id), oldValue, '', reason);
+}
+
+/** Tulis satu baris AUDIT_LOG. entityId = pengguna yang terkesan (boleh berbeza daripada pelaku). */
+function auditChange_(actor, action, entityId, oldValue, newValue, reason) {
   var sh = openData_().getSheetByName('AUDIT_LOG');
   if (!sh) throw new Error('Tab AUDIT_LOG tiada');
   var header = sh.getRange(1, 1, 1, ERPK.AUDIT_HEADER.length).getValues()[0].map(String);
@@ -239,9 +437,24 @@ function audit_(user, action, oldValue, reason) {
   var now = isoNow_();
   sh.appendRow([
     'AUD-' + Utilities.formatDate(new Date(), ERPK.TZ, 'yyyyMMddHHmmss') + '-' + Utilities.getUuid().slice(0, 8),
-    str_(user.user_id), str_(user.email), action, 'USER', str_(user.user_id),
-    oldValue || '', '', reason || '', Utilities.getUuid(), now
+    str_(actor.user_id), str_(actor.email), action, 'USER', str_(entityId),
+    safeCell_(oldValue), safeCell_(newValue), safeCell_(reason), Utilities.getUuid(), now
   ]);
+}
+
+/** Cubaan akses terhad oleh pengguna yang sah tetapi bukan SUPERADMIN: diaudit, dihadkan supaya tidak membanjiri log. */
+function auditDenied_(user, action) {
+  var cache = CacheService.getScriptCache();
+  var key = 'AD_' + str_(user.user_id);
+  if (cache.get(key)) return;
+  cache.put(key, '1', ERPK.DENIED_AUDIT_THROTTLE_SEC);
+  auditChange_(user, 'ACCESS_DENIED', str_(user.user_id), '', '', 'Cuba akses ' + str_(action).slice(0, 30) + ' tanpa peranan SUPERADMIN');
+}
+
+/** Nilai yang bermula dengan = + - @ akan ditafsir sebagai formula oleh Sheets: jadikan teks. */
+function safeCell_(v) {
+  var s = v === null || v === undefined ? '' : String(v);
+  return /^[=+\-@]/.test(s) ? "'" + s : s;
 }
 
 /* ───────────── Pembantu ───────────── */
@@ -249,7 +462,18 @@ function audit_(user, action, oldValue, reason) {
 function publicUser_(u) {
   return { displayName: str_(u.display_name), email: str_(u.email), role: str_(u.role_code) };
 }
-function fail_(code) { return { ok: false, code: code }; }
+/** Untuk skrin Urus Pengguna sahaja. google_subject_id TIDAK didedahkan; hanya sama ada sudah log masuk. */
+function adminUser_(u) {
+  return {
+    userId: str_(u.user_id), displayName: str_(u.display_name), email: str_(u.email),
+    role: str_(u.role_code), status: str_(u.status), signedInBefore: str_(u.google_subject_id) !== ''
+  };
+}
+function fail_(code, field) {
+  var o = { ok: false, code: code };
+  if (field) o.field = field;
+  return o;
+}
 function json_(o) {
   return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
 }
