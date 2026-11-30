@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src https://script.google.com https://script.googleusercontent.com; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#070C2B">
+<title>eRPK — Urus Pengguna</title>
+<link rel="icon" href="assets/logo-dvs.png">
+<link rel="stylesheet" href="assets/pengguna.css">
+<script src="assets/guard.js"></script>
+</head>
+<body data-erpk-no-admin-link>
+<div class="bg" aria-hidden="true"></div>
+
+<header class="topbar">
+  <div class="logo-plate"><img src="assets/logo-dvs.png" alt="Logo DVS"></div>
+  <div class="brand">
+    <h1>eRPK · <span class="hl">Urus Pengguna</span></h1>
+    <p>SKM Operasi Ladang Poltri · Institut Teknologi Unggas</p>
+  </div>
+  <div class="top-right">
+    <a class="icon-btn" href="dashboard.html">← Dashboard</a>
+  </div>
+</header>
+
+<main>
+  <section id="denied" class="card narrow" hidden>
+    <h2>Akses terhad</h2>
+    <p class="hint">Halaman ini hanya untuk Superadmin. Jika anda patut mempunyai akses, hubungi Admin ITU.</p>
+    <a class="btn" href="dashboard.html">Kembali ke dashboard</a>
+  </section>
+
+  <div id="app" hidden>
+    <div id="msg" class="msg" role="status" aria-live="polite" hidden></div>
+
+    <section class="card" aria-labelledby="addTitle">
+      <h2 id="addTitle">Tambah pengguna</h2>
+      <p class="hint">Pengguna log masuk dengan akaun Google yang sama dengan e-mel di bawah, jadi gunakan e-mel tepat seperti akaun Google mereka. Peranan dan status boleh ditukar kemudian.</p>
+      <div class="add-grid">
+        <label class="fld">E-mel
+          <input id="fEmail" type="email" maxlength="254" autocomplete="off" spellcheck="false" inputmode="email" placeholder="nama@contoh.com">
+        </label>
+        <label class="fld">Nama paparan
+          <input id="fName" type="text" maxlength="80" autocomplete="off" placeholder="Nama penuh / panggilan">
+        </label>
+        <label class="fld">Peranan
+          <select id="fRole">
+            <option value="TEACHER" selected>Cikgu (Tenaga Pengajar)</option>
+            <option value="ADMIN">Admin</option>
+            <option value="SUPERADMIN">Superadmin</option>
+          </select>
+        </label>
+        <button id="btnAdd" class="btn primary" type="button">Tambah</button>
+      </div>
+      <p id="addErr" class="field-err" role="alert" hidden></p>
+    </section>
+
+    <section class="card" aria-labelledby="listTitle">
+      <div class="list-head">
+        <h2 id="listTitle">Senarai pengguna <span id="count" class="muted"></span></h2>
+        <button id="btnReload" class="btn" type="button">Muat semula</button>
+      </div>
+      <p id="loading" class="hint">Memuatkan senarai…</p>
+      <table id="tbl" class="tbl" hidden>
+        <thead>
+          <tr><th scope="col">ID</th><th scope="col">Pengguna</th><th scope="col">Peranan</th><th scope="col">Status</th><th scope="col">Log masuk pertama</th><th scope="col">Tindakan</th></tr>
+        </thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </section>
+  </div>
+</main>
+
+<div id="modal" class="modal" hidden>
+  <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="mTitle" aria-describedby="mBody">
+    <h3 id="mTitle"></h3>
+    <p id="mBody"></p>
+    <input id="mInput" type="text" maxlength="80" autocomplete="off" hidden>
+    <p id="mErr" class="field-err" role="alert" hidden></p>
+    <div class="dlg-row">
+      <button id="mCancel" class="btn" type="button">Batal</button>
+      <button id="mOk" class="btn primary" type="button">Sahkan</button>
+    </div>
+  </div>
+</div>
+
+<script src="assets/pengguna.js"></script>
+</body>
+</html>
