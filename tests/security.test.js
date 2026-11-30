@@ -11,7 +11,7 @@ function check(name, cond, extra) {
   else { fail++; console.log('FAIL  ' + name + (extra ? '  -> ' + extra : '')); }
 }
 
-const pages = { 'index.html': read('index.html'), 'dashboard.html': read('dashboard.html') };
+const pages = { 'index.html': read('index.html'), 'dashboard.html': read('dashboard.html'), 'pengguna.html': read('pengguna.html') };
 const guard = read('assets/guard.js');
 
 const sha = t => 'sha256-' + crypto.createHash('sha256').update(t, 'utf8').digest('base64');
@@ -96,6 +96,27 @@ check('guard.js: sessionStorage sahaja (bukan localStorage/cookie)', !/localStor
   check("index.html: peralihan selepas log masuk ialah pemalar 'dashboard.html'",
     (idx.match(/location\.replace\(([^)]*)\)/g) || []).length === 2 &&
     (idx.match(/location\.replace\(([^)]*)\)/g) || []).every(x => x === "location.replace('dashboard.html')"));
+}
+
+/* pengguna.html (urus pengguna: SUPERADMIN sahaja; semakan sebenar di server) */
+{
+  const h = pages['pengguna.html'], js = read('assets/pengguna.js'), css = read('assets/pengguna.css');
+  const csp = parseCsp(h.match(/Content-Security-Policy" content="([^"]*)"/)[1]);
+  check("pengguna.html: script-src hanya 'self' (tiada skrip inline, tiada hash)", JSON.stringify(csp['script-src']) === '["\'self\'"]', JSON.stringify(csp['script-src']));
+  check('pengguna.html: tiada <script> inline langsung', inlineScripts(h).length === 0 && !/<script(?![^>]*\ssrc=)/.test(h));
+  const g = h.indexOf('<script src="assets/guard.js"></script>'), pj = h.indexOf('<script src="assets/pengguna.js"></script>');
+  check('pengguna.html: guard.js dimuatkan dalam <head>, mendahului pengguna.js', g > 0 && pj > g && g < h.indexOf('</head>'));
+  check('pengguna.html: guard tidak menambah pautan "Urus pengguna" pada halaman ini sendiri', /<body data-erpk-no-admin-link>/.test(h));
+  check('pengguna.html: tiada <form> dan tiada atribut style= inline', !/<form[\s>]/i.test(h) && !/\sstyle\s*=/i.test(h));
+  check("pengguna.html: connect-src tiada 'self' / wildcard, tiada font-src (fon sistem sahaja)", !/'self'|\*/.test((csp['connect-src'] || []).join(' ')) && !csp['font-src']);
+  check('pengguna.js: tiada sink berbahaya (innerHTML/eval/document.write)', !/\.innerHTML|\.outerHTML|insertAdjacentHTML|document\.write|\beval\s*\(|new Function\s*\(/.test(js));
+  check('pengguna.js: tiada fetch/XHR/beacon sendiri; semua panggilan melalui ERPK_SESSION.callApi', !/\bfetch\s*\(|XMLHttpRequest|sendBeacon|WebSocket|EventSource/.test(js) && /ERPK_SESSION/.test(js) && /callApi/.test(js));
+  check('pengguna.js: tiada localStorage/cookie/console/location (token tidak bocor)', !/localStorage|sessionStorage|document\.cookie|console\.|location\./.test(js));
+  const ini = js.slice(js.indexOf('function init()'));
+  check("pengguna.js: bukan SUPERADMIN -> paparan ditolak SEBELUM sebarang loadList()", ini.indexOf("role !== 'SUPERADMIN'") > 0 && ini.indexOf("showDenied(); return;") > 0 && ini.indexOf("showDenied(); return;") < ini.indexOf('loadList()'));
+  check('pengguna.js: senarai dimuat semula daripada server selepas tindakan (update dan tambah)', (js.match(/loadList\(\)/g) || []).length >= 4);
+  check('guard.js: pautan Urus pengguna hanya SUPERADMIN, href pemalar pengguna.html', /user\.role === 'SUPERADMIN'/.test(guard) && /setAttribute\('href', 'pengguna\.html'\)/.test(guard));
+  check('pengguna.css: tiada @import / url() luaran / expression()', !/@import|url\(\s*["']?https?:|expression\s*\(/i.test(css));
 }
 
 console.log('\n' + pass + ' PASS, ' + fail + ' FAIL');
