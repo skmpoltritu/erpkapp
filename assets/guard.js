@@ -4,7 +4,8 @@
  *   1. KUNCI halaman sehingga sesi disahkan oleh API (action "me"). Gagal-tutup: jika tiada sesi,
  *      sesi tamat, atau pelayan tidak dapat dihubungi, kandungan dashboard TIDAK dipaparkan.
  *   2. Tiada/tamat sesi -> ke halaman log masuk. Ralat rangkaian -> kekal terkunci + butang cuba lagi.
- *   3. Paparkan nama dan peranan sebenar + butang Log keluar.
+ *   3. Paparkan nama dan peranan sebenar + butang Log keluar; untuk SUPERADMIN, pautan ke pengguna.html.
+ *   4. Selepas sesi disahkan, hantar peristiwa 'erpk:ready' (halaman seperti pengguna.html menunggunya).
  *
  * Had: ini kawalan antara muka sahaja. Apabila data sebenar disambungkan, SETIAP panggilan API
  * mesti disahkan token oleh GAS. Jangan percaya pengawal di pelayar untuk melindungi data.
@@ -122,7 +123,11 @@
       if (res && res.ok === true && res.user && typeof res.user === 'object') {
         user = res.user;
         hideGate();
-        onReady(mountIdentity);
+        onReady(function () {
+          mountIdentity();
+          /* Halaman yang memerlukan pengguna disahkan (cth. pengguna.html) menunggu peristiwa ini */
+          document.dispatchEvent(new CustomEvent('erpk:ready'));
+        });
         return;
       }
       if (res && res.code === 'SESSION_INVALID') { clearTok(); toLogin(); return; }
@@ -149,6 +154,13 @@
     host.insertBefore(who, host.firstChild);
     var seg = document.getElementById('roleSeg');
     if (seg) host.insertBefore(el('span', 'erpk-demo', 'Paparan demo:'), seg);
+    /* Pautan sahaja (UI). Kebenaran sebenar disemak di server pada setiap panggilan users.* */
+    if (user.role === 'SUPERADMIN' && !document.querySelector('[data-erpk-no-admin-link]')) {
+      var adm = el('a', 'icon-btn', 'Urus pengguna'); adm.id = 'erpkAdminLink';
+      adm.setAttribute('href', 'pengguna.html');
+      adm.style.display = 'inline-flex'; adm.style.alignItems = 'center'; adm.style.textDecoration = 'none';
+      host.appendChild(adm);
+    }
     var out = el('button', 'icon-btn', 'Log keluar'); out.id = 'erpkLogout'; out.type = 'button';
     out.addEventListener('click', function () { out.disabled = true; logout(); });
     host.appendChild(out);
