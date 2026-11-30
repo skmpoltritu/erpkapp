@@ -5,6 +5,7 @@
  * serta urus pengguna (users.list / users.create / users.update) untuk SUPERADMIN sahaja.
  * Tiada kata laluan disimpan. Tiada pengiraan markah di sini.
  * user_id TIDAK PERNAH dinomborkan semula atau digunakan semula; sesi diikat pada google_subject_id.
+ * Log masuk gagal berulang bagi identiti Google yang sama dihadkan (LOGIN_FAIL_MAX dalam LOGIN_FAIL_WINDOW_SEC).
  * Keputusan Owner: akaun @gmail dibenarkan. Pintu sebenar = rekod ACTIVE dalam USERS.
  * CONFIG.ALLOWED_DOMAIN sengaja TIDAK digunakan.
  *
@@ -21,6 +22,8 @@ var ERPK = {
   STATUSES: ['ACTIVE', 'INACTIVE'],
   NAME_MAX: 80,
   DENIED_AUDIT_THROTTLE_SEC: 600, // satu baris ACCESS_DENIED seorang pengguna setiap 10 minit (elak banjir AUDIT_LOG)
+  LOGIN_FAIL_MAX: 5,              // kegagalan log masuk bagi satu identiti Google sebelum disekat
+  LOGIN_FAIL_WINDOW_SEC: 900,     // tingkap kegagalan = tempoh sekatan: 15 minit selepas kegagalan terakhir
   ISSUERS: ['accounts.google.com', 'https://accounts.google.com'],
   USERS_HEADER: ['user_id', 'google_subject_id', 'email', 'display_name', 'role_code',
                  'status', 'created_by', 'created_at', 'updated_by', 'updated_at'],
@@ -62,13 +65,20 @@ function handleLogin_(req) {
     return fail_('TOKEN_INVALID');
   }
   var claims = fetchTokenClaims_(idToken);
+  var rl = loginLimitKey_(claims, nowSec_(), ERPK.CLIENT_ID);
+  if (rl && loginFailCount_(rl) >= ERPK.LOGIN_FAIL_MAX) return fail_('RATE_LIMITED'); // sebelum baca USERS / tulis audit
   var table = usersTable_();
   var d = evaluateLogin_(claims, table.rows, nowSec_(), ERPK.CLIENT_ID);
 
   if (!d.ok) {
+    var fails = rl ? loginFailed_(rl) : 0;
     // Hanya rekod audit untuk pengguna yang DIKENALI. NOT_REGISTERED/TOKEN_INVALID tidak
     // diaudit supaya sesiapa dengan akaun Google tidak boleh membanjiri AUDIT_LOG.
     if (d.user) audit_(d.user, 'LOGIN_DENIED', '', d.code);
+    // Satu baris sahaja apabila had dicapai; percubaan seterusnya disekat sebelum sampai ke audit.
+    if (d.user && fails === ERPK.LOGIN_FAIL_MAX) {
+      audit_(d.user, 'LOGIN_RATE_LIMITED', '', 'Disekat ' + ERPK.LOGIN_FAIL_WINDOW_SEC + ' saat selepas ' + fails + ' percubaan gagal');
+    }
     return fail_(d.code);
   }
 
@@ -76,6 +86,7 @@ function handleLogin_(req) {
     bindSubject_(d.user, String(claims.sub));
     audit_(d.user, 'SUBJECT_BOUND', '', 'Pengikatan google_subject_id pada log masuk pertama');
   }
+  if (rl) loginClear_(rl);
   var token = createSession_(d.user);
   audit_(d.user, 'LOGIN_SUCCESS', '', '');
   return {
@@ -338,6 +349,38 @@ function fetchTokenClaims_(idToken) {
   );
   if (res.getResponseCode() !== 200) return null;
   try { return JSON.parse(res.getContentText()); } catch (e) { return null; }
+}
+
+/* ───────────── Had kadar log masuk gagal ───────────── */
+
+/**
+ * Kunci kaunter = SHA-256(sub Google) bagi token yang LULUS semakan asas (aud/iss/exp/sub). Sub tidak boleh
+ * dipalsukan, jadi seseorang tidak boleh menyekat akaun orang lain. Token tanpa identiti yang boleh dipercayai
+ * tidak dihadkan: Apps Script tidak mendedahkan IP klien, dan had global akan membenarkan penyerang
+ * mengunci semua orang. Kaunter ialah anggaran (CacheService, bukan atomik): kawalan anti-penyalahgunaan,
+ * bukan sempadan keselamatan.
+ * @return {string} kunci cache, atau '' jika tiada identiti yang boleh dipercayai
+ */
+function loginLimitKey_(claims, nowSec, clientId) {
+  if (!claims || typeof claims !== 'object') return '';
+  if (claims.aud !== clientId) return '';
+  if (ERPK.ISSUERS.indexOf(claims.iss) < 0) return '';
+  var exp = Number(claims.exp);
+  if (!isFinite(exp) || exp <= nowSec) return '';
+  var sub = str_(claims.sub);
+  return sub ? 'RL_' + sha256Hex_(sub) : '';
+}
+function loginFailCount_(key) {
+  var n = parseInt(CacheService.getScriptCache().get(key), 10);
+  return isFinite(n) && n > 0 ? n : 0;
+}
+function loginFailed_(key) {
+  var n = loginFailCount_(key) + 1;
+  CacheService.getScriptCache().put(key, String(n), ERPK.LOGIN_FAIL_WINDOW_SEC);
+  return n;
+}
+function loginClear_(key) {
+  CacheService.getScriptCache().remove(key);
 }
 
 /* ───────────── Sesi (CacheService, token rawak, simpan hash sahaja) ───────────── */
