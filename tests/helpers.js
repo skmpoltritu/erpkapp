@@ -37,6 +37,7 @@ function makeSheet(rows, opts = {}) {
 function freshEnv(userRows, claimsByToken = {}, opts = {}) {
   const sheets = { USERS: makeSheet([USERS_HEADER, ...userRows]), AUDIT_LOG: makeSheet([AUDIT_HEADER]) };
   const cache = new Map();
+  cache.ttls = new Map(); // TTL yang diminta bagi setiap kunci (untuk ujian had kadar)
   const locks = { wait: 0, release: 0 };
   const ctx = {
     console: { log() {}, error() {}, warn() {} },
@@ -46,7 +47,7 @@ function freshEnv(userRows, claimsByToken = {}, opts = {}) {
       computeDigest: (_a, s) => Array.from(crypto.createHash('sha256').update(s, 'utf8').digest()).map(b => (b > 127 ? b - 256 : b)),
       formatDate: (_d, _tz, fmt) => (fmt.includes('XXX') ? new Date().toISOString().slice(0, 19) + '+08:00' : '20261130000000')
     },
-    CacheService: { getScriptCache: () => ({ put: (k, v) => cache.set(k, v), get: k => cache.get(k) ?? null, remove: k => cache.delete(k) }) },
+    CacheService: { getScriptCache: () => ({ put: (k, v, ttl) => { cache.set(k, v); cache.ttls.set(k, ttl); }, get: k => cache.get(k) ?? null, remove: k => cache.delete(k) }) },
     LockService: { getScriptLock: () => ({ waitLock() { locks.wait++; if (locks.onWait) locks.onWait(); }, releaseLock() { locks.release++; } }) },
     PropertiesService: { getScriptProperties: () => ({ getProperty: () => 'TEST_ID' }) },
     SpreadsheetApp: { openById: () => ({ getSheetByName: n => sheets[n] || null }) },
