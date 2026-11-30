@@ -93,6 +93,7 @@ check('guard.js: sessionStorage sahaja (bukan localStorage/cookie)', !/localStor
   const ka = (idx.match(/SESSION_KEY:\s*'([^']*)'/) || [])[1];
   const kb = (guard.match(/SESSION_KEY:\s*'([^']*)'/) || [])[1];
   check('SESSION_KEY index.html == guard.js', !!ka && ka === kb);
+  check('index.html: mesej RATE_LIMITED ada untuk had kadar log masuk', /RATE_LIMITED:\s*'[^']+'/.test(idx));
   check("index.html: peralihan selepas log masuk ialah pemalar 'dashboard.html'",
     (idx.match(/location\.replace\(([^)]*)\)/g) || []).length === 2 &&
     (idx.match(/location\.replace\(([^)]*)\)/g) || []).every(x => x === "location.replace('dashboard.html')"));

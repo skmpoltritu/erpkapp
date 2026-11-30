@@ -5,6 +5,8 @@
  * serta urus pengguna (users.list / users.create / users.update) untuk SUPERADMIN sahaja.
  * Tiada kata laluan disimpan. Tiada pengiraan markah di sini.
  * user_id TIDAK PERNAH dinomborkan semula atau digunakan semula; sesi diikat pada google_subject_id.
+ * Log masuk gagal berulang bagi identiti Google yang sama dihadkan (LOGIN_FAIL_MAX dalam LOGIN_FAIL_WINDOW_SEC).
+ * Banjir token (tanpa identiti dipercayai) dihadkan secara global (TOKEN_FLOOD_MAX dalam TOKEN_FLOOD_WINDOW_SEC); sesi sedia ada tidak terjejas.
  * Keputusan Owner: akaun @gmail dibenarkan. Pintu sebenar = rekod ACTIVE dalam USERS.
  * CONFIG.ALLOWED_DOMAIN sengaja TIDAK digunakan.
  *
@@ -21,6 +23,11 @@ var ERPK = {
   STATUSES: ['ACTIVE', 'INACTIVE'],
   NAME_MAX: 80,
   DENIED_AUDIT_THROTTLE_SEC: 600, // satu baris ACCESS_DENIED seorang pengguna setiap 10 minit (elak banjir AUDIT_LOG)
+  LOGIN_FAIL_MAX: 5,              // kegagalan log masuk bagi satu identiti Google sebelum disekat
+  LOGIN_FAIL_WINDOW_SEC: 900,     // tingkap kegagalan = tempoh sekatan: 15 minit selepas kegagalan terakhir
+  TOKEN_FLOOD_MAX: 20,            // token tanpa identiti dipercayai (+ percubaan identiti yang sudah disekat) sebelum SEMUA log masuk baharu disekat
+  TOKEN_FLOOD_WINDOW_SEC: 600,    // tingkap tetap 10 minit dari kegagalan pertama; sekatan global tamat bersama tingkap
+  FLOOD_KEY: 'RLG_TOKEN',         // satu kunci global (bukan RL_<hash>, supaya tidak berlanggar dengan kaunter identiti)
   ISSUERS: ['accounts.google.com', 'https://accounts.google.com'],
   USERS_HEADER: ['user_id', 'google_subject_id', 'email', 'display_name', 'role_code',
                  'status', 'created_by', 'created_at', 'updated_by', 'updated_at'],
@@ -61,14 +68,24 @@ function handleLogin_(req) {
   if (typeof idToken !== 'string' || idToken.length < 100 || idToken.length > 4096) {
     return fail_('TOKEN_INVALID');
   }
+  // Had global banjir token: semak SEBELUM UrlFetch supaya kuota UrlFetch harian dilindungi. Sesi sedia ada tidak terjejas.
+  if (floodCount_(nowSec_()) >= ERPK.TOKEN_FLOOD_MAX) return fail_('RATE_LIMITED');
   var claims = fetchTokenClaims_(idToken);
+  var rl = loginLimitKey_(claims, nowSec_(), ERPK.CLIENT_ID);
+  if (!rl) { floodFailed_(nowSec_()); return fail_('TOKEN_INVALID'); } // tiada identiti dipercayai: tidak baca USERS, tidak diaudit
+  if (loginFailCount_(rl) >= ERPK.LOGIN_FAIL_MAX) { floodFailed_(nowSec_()); return fail_('RATE_LIMITED'); } // sebelum baca USERS / tulis audit
   var table = usersTable_();
   var d = evaluateLogin_(claims, table.rows, nowSec_(), ERPK.CLIENT_ID);
 
   if (!d.ok) {
+    var fails = rl ? loginFailed_(rl) : 0;
     // Hanya rekod audit untuk pengguna yang DIKENALI. NOT_REGISTERED/TOKEN_INVALID tidak
     // diaudit supaya sesiapa dengan akaun Google tidak boleh membanjiri AUDIT_LOG.
     if (d.user) audit_(d.user, 'LOGIN_DENIED', '', d.code);
+    // Satu baris sahaja apabila had dicapai; percubaan seterusnya disekat sebelum sampai ke audit.
+    if (d.user && fails === ERPK.LOGIN_FAIL_MAX) {
+      audit_(d.user, 'LOGIN_RATE_LIMITED', '', 'Disekat ' + ERPK.LOGIN_FAIL_WINDOW_SEC + ' saat selepas ' + fails + ' percubaan gagal');
+    }
     return fail_(d.code);
   }
 
@@ -76,6 +93,7 @@ function handleLogin_(req) {
     bindSubject_(d.user, String(claims.sub));
     audit_(d.user, 'SUBJECT_BOUND', '', 'Pengikatan google_subject_id pada log masuk pertama');
   }
+  if (rl) loginClear_(rl);
   var token = createSession_(d.user);
   audit_(d.user, 'LOGIN_SUCCESS', '', '');
   return {
@@ -338,6 +356,75 @@ function fetchTokenClaims_(idToken) {
   );
   if (res.getResponseCode() !== 200) return null;
   try { return JSON.parse(res.getContentText()); } catch (e) { return null; }
+}
+
+/* ───────────── Had kadar log masuk gagal ───────────── */
+
+/**
+ * Kunci kaunter = SHA-256(sub Google) bagi token yang LULUS semakan asas (aud/iss/exp/sub). Sub tidak boleh
+ * dipalsukan, jadi seseorang tidak boleh menyekat akaun orang lain. Token tanpa identiti yang boleh dipercayai
+ * tidak mempunyai kaunter per-identiti (Apps Script tidak mendedahkan IP klien); ia dikira dalam had global
+ * (floodFailed_). Kaunter ialah anggaran (CacheService, bukan atomik): kawalan anti-penyalahgunaan,
+ * bukan sempadan keselamatan.
+ * @return {string} kunci cache, atau '' jika tiada identiti yang boleh dipercayai
+ */
+function loginLimitKey_(claims, nowSec, clientId) {
+  if (!claims || typeof claims !== 'object') return '';
+  if (claims.aud !== clientId) return '';
+  if (ERPK.ISSUERS.indexOf(claims.iss) < 0) return '';
+  var exp = Number(claims.exp);
+  if (!isFinite(exp) || exp <= nowSec) return '';
+  var sub = str_(claims.sub);
+  return sub ? 'RL_' + sha256Hex_(sub) : '';
+}
+function loginFailCount_(key) {
+  var n = parseInt(CacheService.getScriptCache().get(key), 10);
+  return isFinite(n) && n > 0 ? n : 0;
+}
+function loginFailed_(key) {
+  var n = loginFailCount_(key) + 1;
+  CacheService.getScriptCache().put(key, String(n), ERPK.LOGIN_FAIL_WINDOW_SEC);
+  return n;
+}
+function loginClear_(key) {
+  CacheService.getScriptCache().remove(key);
+}
+
+/**
+ * Had global banjir token (DEC-036). Apa yang dikira: token tanpa identiti yang boleh dipercayai (ditolak Google,
+ * aud/iss/exp/sub salah) dan percubaan daripada identiti yang SUDAH disekat. Setiap satu masih memakan satu UrlFetch
+ * (kuota harian terhad), jadi pemanggil boleh membakar kuota tanpa sebarang kaunter per-identiti. Kegagalan biasa
+ * pengguna sebenar (NOT_REGISTERED, INACTIVE dsb.) TIDAK dikira di sini supaya salah log masuk beberapa guru tidak
+ * mengunci semua orang. Tingkap tetap TOKEN_FLOOD_WINDOW_SEC dari kegagalan pertama; apabila bilangan mencapai
+ * TOKEN_FLOOD_MAX, SEMUA log masuk baharu ditolak (RATE_LIMITED) tanpa UrlFetch sehingga tingkap tamat.
+ * Kos yang diterima: penyerang yang terus membanjiri boleh menghalang log masuk baharu (bukan sesi sedia ada),
+ * tetapi tidak boleh menghabiskan kuota UrlFetch. Kaunter ialah anggaran (CacheService, bukan atomik).
+ * Nilai cache = "bilangan:saat_mula".
+ */
+function floodState_(nowSec) {
+  var raw = CacheService.getScriptCache().get(ERPK.FLOOD_KEY);
+  if (!raw) return { n: 0, start: nowSec };
+  var p = String(raw).split(':');
+  var n = parseInt(p[0], 10), start = parseInt(p[1], 10);
+  if (!isFinite(n) || n < 1 || !isFinite(start) || nowSec - start >= ERPK.TOKEN_FLOOD_WINDOW_SEC) return { n: 0, start: nowSec };
+  return { n: n, start: start };
+}
+function floodCount_(nowSec) {
+  return floodState_(nowSec).n;
+}
+function floodFailed_(nowSec) {
+  var s = floodState_(nowSec);
+  var n = s.n + 1;
+  var ttl = Math.max(1, ERPK.TOKEN_FLOOD_WINDOW_SEC - (nowSec - s.start));
+  CacheService.getScriptCache().put(ERPK.FLOOD_KEY, n + ':' + s.start, ttl);
+  if (n === ERPK.TOKEN_FLOOD_MAX) {
+    // Satu baris sahaja bagi setiap sekatan. Ralat audit tidak boleh menghalang sekatan itu sendiri.
+    try {
+      auditChange_({ user_id: 'SYSTEM', email: '' }, 'LOGIN_FLOOD_BLOCKED', '', '', '',
+        'Semua log masuk baharu disekat sehingga ' + ttl + ' saat selepas ' + n + ' token tanpa identiti dipercayai/percubaan disekat');
+    } catch (e) { console.error('flood audit: ' + (e && e.message)); }
+  }
+  return n;
 }
 
 /* ───────────── Sesi (CacheService, token rawak, simpan hash sahaja) ───────────── */
