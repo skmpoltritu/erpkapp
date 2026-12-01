@@ -1,14 +1,14 @@
 # eRPK app
 
-Paparan web untuk eRPK (SKM OLP, ITU): log masuk Google, urus pengguna (Superadmin sahaja) dan papan markah (baca sahaja).
+Paparan web untuk eRPK (SKM OLP, ITU): log masuk Google, urus pengguna (Superadmin sahaja) dan papan markah (paparan dan key in markah item).
 
 - `index.html`: halaman log masuk (Google Identity Services). Selepas berjaya, terus ke `dashboard.html`.
-- `dashboard.html`: papan markah sebenar, BACA SAHAJA. Data terus daripada eRPK_DATA melalui `catalog.get` dan `grid.get`. Tiada kemasukan markah dan tiada KA/PA/Akhir (peraturan belum disahkan). Dikawal oleh `assets/guard.js`.
+- `dashboard.html`: papan markah sebenar. Data terus daripada eRPK_DATA melalui `catalog.get` dan `grid.get`; kemasukan markah item melalui `marks.set` hanya jika server membuka pintu tulis untuk kelas itu (`edit.on`). Tiada KA/PA/Akhir (peraturan belum disahkan). Dikawal oleh `assets/guard.js`.
 - `pengguna.html`: skrin "Urus pengguna" untuk SUPERADMIN sahaja (senarai, tambah, tukar nama atau peranan, nyahaktif dan aktifkan semula). Tiada fungsi padam. Halaman ini hanya antara muka; semakan sebenar dibuat di server.
 - `assets/guard.js`: pengawal sesi (sahkan sesi melalui API, kunci halaman jika gagal, butang Log keluar, pautan "Urus pengguna" untuk SUPERADMIN).
 - `assets/pengguna.js`, `assets/pengguna.css`: skrip dan gaya skrin Urus pengguna (tiada skrip inline).
-- `assets/dashboard.js`: logik papan markah (baca sahaja; DOM dibina dengan `textContent`, tiada `innerHTML`).
-- `backend/Code.gs`: Google Apps Script. Log masuk dan sesi (`login`, `me`, `logout`), `users.list`, `users.create`, `users.update` (SUPERADMIN sahaja), dan data akademik baca sahaja `catalog.get`, `grid.get` (semua peranan aktif; tiada penulisan; No. KP tidak pernah dibaca).
+- `assets/dashboard.js`: logik papan markah dan kemasukan markah item (DOM dibina dengan `textContent`, tiada `innerHTML`).
+- `backend/Code.gs`: Google Apps Script. Log masuk dan sesi (`login`, `me`, `logout`), `users.list`, `users.create`, `users.update` (SUPERADMIN sahaja), data akademik baca sahaja `catalog.get`, `grid.get`, dan penulisan markah item `marks.set` (semua peranan aktif buat sementara; TERTUTUP secara lalai, hanya kelas dalam Script property `MARKS_WRITE_CLASSES`; konflik, audit dan gulung balik; No. KP tidak pernah dibaca).
 - `data/papers.json`: tajuk kertas KT dan KK daripada jadual pembahagian WIM A014.
 - `tests/helpers.js`: pembantu ujian backend (Google palsu).
 - `tests/login.test.js`: ujian mock untuk logik log masuk (`node tests/login.test.js`).
