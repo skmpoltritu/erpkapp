@@ -129,7 +129,7 @@ t('grid.get: sifar kekal 0 (bukan kosong); sel kosong ada tetapi s=null', () => 
 t('grid.get: status KK sah dipulangkan; tiada pengiraan markah', () => {
   const r = world().grid('T', 'CLS-000002', 'C07');
   eq(r.marks['ENR-000001']['ASD-000102'], { s: null, k: 'TELAH_DINILAI', n: 1, t: 1 });
-  eq(Object.keys(r).sort(), ['cls', 'items', 'marks', 'ok', 'rpk', 'students', 'unit', 'updatedAt']);
+  eq(Object.keys(r).sort(), ['cls', 'edit', 'items', 'marks', 'ok', 'rpk', 'students', 'unit', 'updatedAt']);
 });
 t('grid.get: nilai tidak dikenali TIDAK dinormalkan senyap: lebih max, "/" pada skor dan "/" pada status ditanda bad', () => {
   const m = world().grid('T', 'CLS-000002', 'C07').marks['ENR-000002'];
