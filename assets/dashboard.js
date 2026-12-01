@@ -41,7 +41,7 @@
   var MAX_BATCH = 40; /* sama dengan had server */
 
   var S = { classes: [], units: [], clsId: null, group: null, unitCode: null, type: 'ALL', grid: null, sel: null, seq: 0, started: false,
-            dirty: {}, saving: false, flash: {} };
+            dirty: {}, saving: false, flash: {}, flashN: 0, done: false };
   var rowRefs = {}, colRefs = {};
   var $ = function (id) { return document.getElementById(id); };
 
@@ -83,17 +83,51 @@
     m.className = 'notice' + (isErr ? ' err' : '');
   }
   function clearMsg() { var m = $('msg'); m.hidden = true; m.textContent = ''; }
-  var toastTimer = 0;
-  function toast(text, kind) {
-    var t = $('toast'); if (!t) return;
-    t.textContent = '';
-    var tick = el('span', 'ti', kind === 'ok' ? '✓' : '!'); tick.setAttribute('aria-hidden', 'true');
-    t.appendChild(tick); t.appendChild(el('span', 'tt', text));
-    t.className = 'toast ' + (kind || 'ok'); t.hidden = false;
-    void t.offsetWidth; t.className += ' show';
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { t.className = 'toast ' + (kind || 'ok'); setTimeout(function () { t.hidden = true; }, 350); }, kind === 'ok' ? 4200 : 8000);
+  var popTimer = 0, popPrev = null;
+  function closePopup() {
+    var o = $('popup'); if (!o || o.hidden) return;
+    clearTimeout(popTimer); o.className = 'popup'; 
+    setTimeout(function () { o.hidden = true; o.textContent = ''; if (popPrev && popPrev.focus) { try { popPrev.focus(); } catch (e) {} } popPrev = null; }, 260);
   }
+  function toast(text, kind) {
+    var o = $('popup'); if (!o) return;
+    var ok = kind === 'ok';
+    popPrev = document.activeElement;
+    o.textContent = '';
+    var card = el('div', 'pcard ' + (ok ? 'ok' : 'err'));
+    card.setAttribute('role', 'alertdialog'); card.setAttribute('aria-modal', 'true'); card.setAttribute('aria-labelledby', 'popT'); card.setAttribute('aria-describedby', 'popD');
+    var ring = el('div', 'pring'); ring.setAttribute('aria-hidden', 'true');
+    var ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 52 52'); svg.setAttribute('class', 'psvg');
+    var pa = document.createElementNS(ns, 'path');
+    pa.setAttribute('d', ok ? 'M14 27 l8 8 l16 -18' : 'M26 14 v16 M26 38 v1');
+    pa.setAttribute('fill', 'none'); pa.setAttribute('stroke', '#fff'); pa.setAttribute('stroke-width', '5'); pa.setAttribute('stroke-linecap', 'round'); pa.setAttribute('stroke-linejoin', 'round');
+    svg.appendChild(pa); ring.appendChild(svg);
+    if (ok) {
+      var cols = ['#FEED0A', '#2FBF71', '#8CA0FF', '#fff', '#FF7A88'];
+      for (var k = 0; k < 24; k++) {
+        var a = (k / 24) * 6.2832 + (k % 2 ? 0.13 : 0), dist = 62 + (k % 4) * 16, c = el('span', 'cf');
+        c.style.setProperty('--dx', Math.round(Math.cos(a) * dist) + 'px');
+        c.style.setProperty('--dy', Math.round(Math.sin(a) * dist) + 'px');
+        c.style.background = cols[k % cols.length];
+        c.style.animationDelay = (380 + (k % 4) * 45) + 'ms';
+        ring.appendChild(c);
+      }
+    }
+    var h = el('h3', 'ptitle', !ok ? 'Perlu perhatian' : (/^Tiada/.test(text) ? 'Tiada perubahan' : 'Berjaya disimpan')); h.id = 'popT';
+    var d = el('p', 'pdesc', text); d.id = 'popD';
+    var b = el('button', 'chip go', 'OK'); b.type = 'button';
+    b.addEventListener('click', closePopup);
+    card.appendChild(ring); card.appendChild(h); card.appendChild(d); card.appendChild(b);
+    o.appendChild(card);
+    o.onclick = function (ev) { if (ev.target === o) closePopup(); };
+    o.className = 'popup'; o.hidden = false;
+    void o.offsetWidth; o.className = 'popup show';
+    try { b.focus(); } catch (e) {}
+    clearTimeout(popTimer);
+    if (ok) popTimer = setTimeout(closePopup, 3200);
+  }
+  document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') closePopup(); });
 
   /* ───── Pilihan semasa ───── */
   function curClass() { return S.classes.filter(function (c) { return c.classId === S.clsId; })[0] || null; }
@@ -280,6 +314,7 @@
       var cur = dr ? (dr.v === null ? '' : dr.v) : baseOf(s.enrolmentId, it.id).k;
       var kc = has(KK_CLASS, cur) ? cur : '';
       var b = el('button', 'kk-btn ' + KK_CLASS[kc] + (dr ? ' dirty' : '') + (!dr && c.state === 'bad' ? ' bad' : '') + (has(S.flash, key) ? ' saved' : ''), KK_TEXT[kc]);
+      if (has(S.flash, key)) b.style.animationDelay = Math.min(S.flash[key] * 55, 1400) + 'ms';
       b.type = 'button';
       b.setAttribute('aria-label', name + ': ' + KK_TEXT[kc]);
       if (!dr && c.state === 'bad') b.title = 'Data tidak sah dalam eRPK_DATA. Klik untuk membetulkan.';
@@ -301,6 +336,7 @@
       var d = has(S.dirty, key) ? S.dirty[key] : null;
       var bad = d ? !d.ok : (c.state === 'bad' && inp.value === saved);
       inp.className = 'num-in' + (inp.value.trim() === '' ? ' blank' : '') + (bad ? ' bad' : '') + (d ? ' dirty' : '') + (!d && has(S.flash, key) ? ' saved' : '');
+      if (!d && has(S.flash, key)) inp.style.animationDelay = Math.min(S.flash[key] * 55, 1400) + 'ms';
       inp.title = d && !d.ok ? d.why : (bad ? 'Data tidak sah dalam eRPK_DATA' + (c.raw ? ': ' + c.raw.slice(0, 40) : '') : '');
     }
     paint();
@@ -326,8 +362,9 @@
     bar.hidden = false;
     $('svInfo').textContent = !list.length ? 'Tiada perubahan' : (good + ' perubahan belum disimpan' + (bad ? ' · ' + bad + ' sel tidak sah (merah)' : ''));
     $('svBtn').disabled = S.saving || good === 0 || bad > 0;
-    $('svBtn').className = 'chip go' + (S.saving ? ' busy' : '');
-    $('svBtn').textContent = S.saving ? 'Menyimpan…' : 'Simpan';
+    $('svBtn').className = 'chip go' + (S.saving ? ' busy' : '') + (S.done && !S.saving ? ' done' : '');
+    bar.classList.toggle('busy', !!S.saving);
+    $('svBtn').textContent = S.saving ? 'Menyimpan…' : (S.done ? 'Disimpan ✓' : 'Simpan');
     $('svBtn').setAttribute('aria-busy', S.saving ? 'true' : 'false');
     $('dcBtn').disabled = S.saving || list.length === 0;
   }
@@ -338,7 +375,7 @@
     if (!list.length || list.some(function (d) { return !d.ok; })) return;
     var cls = curClass(), unit = curUnit(), g = S.grid;
     if (!cls || !unit || !g) return;
-    S.saving = true; S.flash = {}; updateSaveBar(); $('svInfo').textContent = 'Menyimpan ' + list.length + ' markah…'; setMsg('Menyimpan…', false);
+    S.saving = true; S.flash = {}; S.flashN = 0; S.done = false; updateSaveBar(); $('svInfo').textContent = 'Menyimpan ' + list.length + ' markah…'; setMsg('Menyimpan…', false);
     var chunks = []; for (var i = 0; i < list.length; i += MAX_BATCH) chunks.push(list.slice(i, i + MAX_BATCH));
     var tally = { ok: 0, conflict: 0, rejected: 0 };
     function finish(failed) {
@@ -354,6 +391,7 @@
       var bad = !!(failed || tally.rejected || tally.conflict);
       setMsg(parts.join(' '), bad);
       toast(bad ? parts.join(' ') : (tally.ok ? 'Berjaya disimpan: ' + tally.ok + ' markah' : 'Tiada perubahan untuk disimpan'), bad ? 'err' : 'ok');
+      if (!bad && tally.ok) { S.done = true; updateSaveBar(); setTimeout(function () { S.done = false; updateSaveBar(); }, 2200); }
       setTimeout(function () { S.flash = {}; var q = document.querySelectorAll('.saved'); for (var i = 0; i < q.length; i++) q[i].classList.remove('saved'); }, 1800);
     }
     function next(n) {
@@ -368,7 +406,7 @@
           if (r.r === 'OK' || r.r === 'NOOP' || r.r === 'CONFLICT') {
             if (r.cell && typeof r.cell === 'object') (g.marks[d.e] = g.marks[d.e] || {})[d.d] = { s: r.cell.s === undefined ? null : r.cell.s, k: str(r.cell.k), n: r.cell.n, t: r.cell.t };
             delete S.dirty[key];
-            if (r.r === 'CONFLICT') tally.conflict++; else { tally.ok++; if (r.r === 'OK') S.flash[key] = 1; }
+            if (r.r === 'CONFLICT') tally.conflict++; else { tally.ok++; if (r.r === 'OK') S.flash[key] = ++S.flashN; }
           } else if (r.r === 'REJECTED') {
             if (has(S.dirty, key)) { S.dirty[key].ok = false; S.dirty[key].why = has(REJECT, r.code) ? REJECT[r.code] : 'Ditolak'; }
             tally.rejected++;
