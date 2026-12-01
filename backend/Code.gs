@@ -3,7 +3,9 @@
  *
  * Skop versi ini: SAHKAN Google ID token -> semak USERS (mesti ACTIVE) -> keluarkan sesi,
  * serta urus pengguna (users.list / users.create / users.update) untuk SUPERADMIN sahaja.
- * Tiada kata laluan disimpan. Tiada pengiraan markah di sini.
+ * Data akademik BACA SAHAJA (catalog.get, grid.get): semua peranan aktif nampak semua kelas buat sementara (keputusan Owner 1 Dis 2026, DEC-038).
+ * Nombor IC tidak pernah dibaca ke dalam objek dan tidak dihantar ke pelayar. Tiada penulisan markah dan tiada pengiraan markah di sini.
+ * Tiada kata laluan disimpan.
  * user_id TIDAK PERNAH dinomborkan semula atau digunakan semula; sesi diikat pada google_subject_id.
  * Log masuk gagal berulang bagi identiti Google yang sama dihadkan (LOGIN_FAIL_MAX dalam LOGIN_FAIL_WINDOW_SEC).
  * Banjir token (tanpa identiti dipercayai) dihadkan secara global (TOKEN_FLOOD_MAX dalam TOKEN_FLOOD_WINDOW_SEC); sesi sedia ada tidak terjejas.
@@ -52,6 +54,8 @@ function doPost(e) {
       case 'users.list':   out = handleUsersList_(req);   break;
       case 'users.create': out = handleUsersCreate_(req); break;
       case 'users.update': out = handleUsersUpdate_(req); break;
+      case 'catalog.get':  out = handleCatalogGet_(req);  break;
+      case 'grid.get':     out = handleGridGet_(req);     break;
       default:       out = fail_('BAD_REQUEST');
     }
   } catch (err) {
@@ -426,6 +430,169 @@ function floodFailed_(nowSec) {
   }
   return n;
 }
+
+/* ───────────── Data akademik (BACA SAHAJA) ─────────────
+ * Sesi sah diperlukan; semua peranan aktif boleh baca semua kelas (keputusan Owner 1 Dis 2026, sementara sehingga tugasan cikgu dibina: DEC-037).
+ * Hanya lajur dalam DATA_COLS dibaca ke dalam objek. ic_number SENGAJA tiada, jadi tidak boleh sampai ke pelayar.
+ * Tiada penulisan, tiada pengiraan markah (KA/PA/Akhir belum disahkan). */
+
+var DATA_COLS = {
+  CLASSES: ['class_id', 'class_code', 'class_name', 'intake_code', 'academic_year', 'status'],
+  ACADEMIC_UNITS: ['academic_unit_id', 'academic_group', 'unit_code', 'unit_name', 'sequence', 'status'],
+  ASSESSMENT_DEFINITIONS: ['assessment_definition_id', 'academic_unit_id', 'assessment_type', 'item_no', 'display_label',
+                           'value_type', 'max_score', 'required', 'sequence', 'status'],
+  ENROLMENTS: ['enrolment_id', 'student_id', 'class_id', 'enrolment_status', 'display_order'],
+  STUDENTS: ['student_id', 'matrix_number', 'official_name', 'status'],
+  MARK_ATTEMPTS: ['enrolment_id', 'assessment_definition_id', 'attempt_no', 'numeric_score', 'status_value',
+                  'active_for_calculation', 'updated_at'],
+  RPK_STATUS: ['enrolment_id', 'rpk_status', 'locked']
+};
+var CLASS_ID_RE = /^CLS-\d{6}$/;
+var UNIT_CODE_RE = /^[A-Z0-9_]{1,30}$/;
+var GROUP_ORDER = ['CORE_ABILITIES', 'TVET', 'MODUL_TERAS'];
+
+function handleCatalogGet_(req) {
+  if (!getSession_(req.sessionToken)) return fail_('SESSION_INVALID');
+  var classes = readTable_('CLASSES').map(function (c) {
+    return { classId: str_(c.class_id), code: str_(c.class_code), name: str_(c.class_name),
+             intake: str_(c.intake_code), year: str_(c.academic_year), status: str_(c.status) };
+  }).sort(function (a, b) { return a.classId < b.classId ? -1 : 1; });
+  var units = readTable_('ACADEMIC_UNITS').filter(function (u) { return str_(u.status) === 'ACTIVE'; }).map(function (u) {
+    return { unitId: str_(u.academic_unit_id), group: str_(u.academic_group), code: str_(u.unit_code),
+             name: str_(u.unit_name), sequence: num_(u.sequence) };
+  }).sort(function (a, b) {
+    var ga = groupRank_(a.group), gb = groupRank_(b.group);
+    return ga !== gb ? ga - gb : (a.sequence - b.sequence || (a.code < b.code ? -1 : 1));
+  });
+  return { ok: true, classes: classes, units: units };
+}
+
+function handleGridGet_(req) {
+  if (!getSession_(req.sessionToken)) return fail_('SESSION_INVALID');
+  if (typeof req.classId !== 'string' || !CLASS_ID_RE.test(req.classId)) return fail_('BAD_REQUEST', 'classId');
+  if (typeof req.unitCode !== 'string' || !UNIT_CODE_RE.test(req.unitCode)) return fail_('BAD_REQUEST', 'unitCode');
+
+  var cls = readTable_('CLASSES').filter(function (c) { return str_(c.class_id) === req.classId; })[0];
+  if (!cls) return fail_('NOT_FOUND', 'classId');
+  var unit = readTable_('ACADEMIC_UNITS').filter(function (u) {
+    return str_(u.unit_code) === req.unitCode && str_(u.status) === 'ACTIVE';
+  })[0];
+  if (!unit) return fail_('NOT_FOUND', 'unitCode');
+
+  var unitId = str_(unit.academic_unit_id);
+  var items = readTable_('ASSESSMENT_DEFINITIONS').filter(function (d) {
+    return str_(d.academic_unit_id) === unitId && str_(d.status) === 'ACTIVE';
+  }).sort(function (a, b) { return num_(a.sequence) - num_(b.sequence); }).map(function (d) {
+    return { id: str_(d.assessment_definition_id), type: str_(d.assessment_type), no: num_(d.item_no), label: str_(d.display_label),
+             valueType: str_(d.value_type), max: num_(d.max_score), required: isTrue_(d.required) };
+  });
+  var itemById = {};
+  items.forEach(function (i) { itemById[i.id] = i; });
+
+  var enrolments = readTable_('ENROLMENTS').filter(function (e) { return str_(e.class_id) === req.classId; })
+    .sort(function (a, b) {
+      var oa = num_(a.display_order), ob = num_(b.display_order);
+      return oa !== ob ? oa - ob : (str_(a.enrolment_id) < str_(b.enrolment_id) ? -1 : 1);
+    });
+  var studentById = {};
+  readTable_('STUDENTS').forEach(function (s) { studentById[str_(s.student_id)] = s; });
+  var students = enrolments.map(function (e) {
+    var s = studentById[str_(e.student_id)] || {};
+    return { enrolmentId: str_(e.enrolment_id), studentId: str_(e.student_id), matrix: str_(s.matrix_number),
+             name: str_(s.official_name), status: str_(e.enrolment_status) };
+  });
+  var enrSet = {};
+  students.forEach(function (s) { enrSet[s.enrolmentId] = true; });
+
+  var best = {}, total = {}, updatedAt = '', updatedMs = -Infinity;
+  readTable_('MARK_ATTEMPTS').forEach(function (m) {
+    var e = str_(m.enrolment_id), d = str_(m.assessment_definition_id);
+    if (!enrSet[e] || !itemById[d]) return;
+    var key = e + '|' + d;
+    total[key] = (total[key] || 0) + 1;
+    if (!isTrue_(m.active_for_calculation)) return;
+    var n = num_(m.attempt_no);
+    if (best[key] && best[key].n >= n) return;
+    best[key] = { e: e, d: d, n: n, raw: m };
+  });
+  var marks = {};
+  Object.keys(best).forEach(function (key) {
+    var b = best[key], m = b.raw, item = itemById[b.d];
+    var cell = markCell_(m, item);
+    cell.n = b.n; cell.t = total[key];
+    var u = str_(m.updated_at), ut = Date.parse(u);
+    if (!isNaN(ut) && ut > updatedMs) { updatedMs = ut; updatedAt = u; } // banding ikut masa, bukan teks
+    (marks[b.e] = marks[b.e] || {})[b.d] = cell;
+  });
+
+  var rpk = {};
+  readTable_('RPK_STATUS').forEach(function (r) {
+    var e = str_(r.enrolment_id);
+    if (enrSet[e]) rpk[e] = { status: str_(r.rpk_status), locked: isTrue_(r.locked) };
+  });
+
+  return {
+    ok: true,
+    cls: { classId: str_(cls.class_id), code: str_(cls.class_code), name: str_(cls.class_name),
+           intake: str_(cls.intake_code), year: str_(cls.academic_year), status: str_(cls.status) },
+    unit: { unitId: unitId, group: str_(unit.academic_group), code: str_(unit.unit_code), name: str_(unit.unit_name) },
+    items: items, students: students, marks: marks, rpk: rpk, updatedAt: updatedAt
+  };
+}
+
+/** Satu sel markah. 0 kekal 0 (bukan kosong). Nilai tidak dikenali TIDAK dinormalkan senyap: ditanda bad dan dipaparkan sebagai ralat. */
+function markCell_(m, item) {
+  var cell = { s: null, k: '' };
+  var rawScore = str_(m.numeric_score), rawStatus = str_(m.status_value);
+  if (rawScore !== '') {
+    var x = Number(rawScore);
+    if (isFinite(x)) {
+      cell.s = x;
+      if (x < 0 || (item.max > 0 && x > item.max)) cell.bad = true;
+    } else { cell.bad = true; }
+  }
+  if (rawStatus !== '') {
+    cell.k = rawStatus.slice(0, 40);
+    if (rawStatus !== 'BELUM_DINILAI' && rawStatus !== 'TELAH_DINILAI') cell.bad = true;
+  }
+  return cell;
+}
+
+function readTable_(name) {
+  var cols = DATA_COLS[name];
+  if (!cols) throw new Error('Jadual tidak dikenali: ' + name);
+  var sh = openData_().getSheetByName(name);
+  if (!sh) throw new Error('Tab ' + name + ' tiada');
+  var values = sh.getDataRange().getValues();
+  var header = (values[0] || []).map(String);
+  var idx = cols.map(function (c) {
+    var i = header.indexOf(c);
+    if (i < 0) throw new Error('Lajur ' + c + ' tiada dalam ' + name); // gagal-tutup: jangan teka
+    return i;
+  });
+  var rows = [];
+  for (var r = 1; r < values.length; r++) {
+    var o = {};
+    cols.forEach(function (c, k) {
+      var v = values[r][idx[k]];
+      // Sheets boleh menukar teks tarikh kepada objek Date: jadikan ISO supaya bentuknya tetap dan boleh dibanding
+      if (Object.prototype.toString.call(v) === '[object Date]') v = isNaN(v.getTime()) ? '' : v.toISOString();
+      o[c] = v;
+    });
+    if (str_(o[cols[0]]) !== '') rows.push(o);
+  }
+  return rows;
+}
+
+function groupRank_(g) {
+  var i = GROUP_ORDER.indexOf(g);
+  return i < 0 ? GROUP_ORDER.length : i;
+}
+function num_(v) {
+  var x = Number(str_(v));
+  return str_(v) !== '' && isFinite(x) ? x : 0;
+}
+function isTrue_(v) { return v === true || str_(v).toUpperCase() === 'TRUE'; }
 
 /* ───────────── Sesi (CacheService, token rawak, simpan hash sahaja) ───────────── */
 

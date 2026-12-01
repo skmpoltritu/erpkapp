@@ -120,5 +120,28 @@ check('guard.js: sessionStorage sahaja (bukan localStorage/cookie)', !/localStor
   check('pengguna.css: tiada @import / url() luaran / expression()', !/@import|url\(\s*["']?https?:|expression\s*\(/i.test(css));
 }
 
+/* dashboard.html + dashboard.js (paparan sebenar BACA SAHAJA) */
+{
+  const h = pages['dashboard.html'], js = read('assets/dashboard.js');
+  const csp = parseCsp(h.match(/Content-Security-Policy" content="([^"]*)"/)[1]);
+  const inl = inlineScripts(h);
+  check("dashboard.html: hanya SATU skrip inline (latar WebGL) dan script-src = 'self' + hash tepat skrip itu (tiada hash baki)",
+    inl.length === 1 && JSON.stringify(csp['script-src']) === JSON.stringify(["'self'", "'" + sha(inl[0]) + "'"]), JSON.stringify(csp['script-src']));
+  const ext = [...h.matchAll(/<script\s+src="([^"]*)"/g)].map(m => m[1]);
+  check('dashboard.html: skrip luaran hanya assets/guard.js kemudian assets/dashboard.js (urutan tetap)', JSON.stringify(ext) === JSON.stringify(['assets/guard.js', 'assets/dashboard.js']), JSON.stringify(ext));
+  check('dashboard.html: tiada baki pratonton/demo (PRATONTON, data rekaan, roleSeg, Cikgu A, simulasi, butang simpan)', !/Pratonton|PRATONTON|rekaan|roleSeg|Cikgu A|Guru A|simulasi|saveBtn|Simpan perubahan/i.test(h.replace(/<script>[\s\S]*?<\/script>/g, '') + js));
+  check('dashboard.html: tiada <form>, <input>, <textarea> (baca sahaja)', !/<form[\s>]|<input[\s>]|<textarea[\s>]/i.test(h));
+  check('dashboard.js: tiada sink berbahaya (innerHTML/eval/document.write)', !/\.innerHTML|\.outerHTML|insertAdjacentHTML|document\.write|\beval\s*\(|new Function\s*\(/.test(js));
+  check('dashboard.js: tiada fetch/XHR/beacon sendiri; semua panggilan melalui ERPK_SESSION.callApi', !/\bfetch\s*\(|XMLHttpRequest|sendBeacon|WebSocket|EventSource/.test(js) && /\.callApi\(/.test(js));
+  const acts = [...js.matchAll(/action:\s*'([^']+)'/g)].map(m => m[1]).sort();
+  check('dashboard.js: hanya aksi baca sahaja catalog.get dan grid.get (tiada aksi tulis)', JSON.stringify(acts) === JSON.stringify(['catalog.get', 'grid.get']), JSON.stringify(acts));
+  check('dashboard.js: No. KP tidak dirujuk', !/ic_number|icNumber|\bic\b\s*[:=]|no\.?\s*kp/i.test(js.replace(/\/\*[\s\S]*?\*\//, '')));
+  check('dashboard.js: tiada sessionStorage/cookie/console/location (token tidak bocor); localStorage hanya kunci erpk_anim',
+    !/sessionStorage|document\.cookie|console\.|location\./.test(js) && (js.match(/localStorage\.\w+\(\s*'([^']*)'/g) || []).every(x => /'erpk_anim'/.test(x)));
+  check('dashboard.js: kelas CSS daripada data hanya melalui senarai putih (RPK_LABEL / kelas tetap)',
+    /has\(RPK_LABEL, r\) \? 'pill ' \+ r : 'pill NONE'/.test(js) && /v\.classList\.add\(c\.kk\)/.test(js) && /out\.kk = m\.k === 'TELAH_DINILAI' \? 'D' : 'B'/.test(js));
+  check('dashboard.js: KA/PA/Akhir tidak dikira dan tidak dipaparkan', !/0\.30|0\.70|\bKA %|\bPA %/.test(js));
+}
+
 console.log('\n' + pass + ' PASS, ' + fail + ' FAIL');
 process.exit(fail ? 1 : 0);

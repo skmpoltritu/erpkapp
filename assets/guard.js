@@ -45,8 +45,7 @@
     '#erpk-gate .erpk-btns{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:16px}' +
     '#erpk-gate button{min-height:40px;padding:0 18px;border-radius:12px;border:1px solid rgba(255,255,255,.4);' +
     'background:rgba(255,255,255,.08);color:#fff;font:inherit;cursor:pointer}' +
-    '.erpk-who{font-size:14px;color:#fff}.erpk-who b{color:#FEED0A;font-weight:700}' +
-    '.erpk-demo{font-size:12px;color:rgba(255,255,255,.7)}';
+    '.erpk-who{font-size:14px;color:#fff}.erpk-who b{color:#FEED0A;font-weight:700}';
   (document.head || root).appendChild(st);
 
   function onReady(fn) {
@@ -152,8 +151,6 @@
     var role = el('span', 'tag', ROLE_LABEL[user.role] || user.role || '');
     host.insertBefore(role, host.firstChild);
     host.insertBefore(who, host.firstChild);
-    var seg = document.getElementById('roleSeg');
-    if (seg) host.insertBefore(el('span', 'erpk-demo', 'Paparan demo:'), seg);
     /* Pautan sahaja (UI). Kebenaran sebenar disemak di server pada setiap panggilan users.* */
     if (user.role === 'SUPERADMIN' && !document.querySelector('[data-erpk-no-admin-link]')) {
       var adm = el('a', 'icon-btn', 'Urus pengguna'); adm.id = 'erpkAdminLink';
