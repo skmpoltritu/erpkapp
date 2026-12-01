@@ -1,8 +1,9 @@
-/* eRPK: Marks Dashboard (BACA SAHAJA).
+/* eRPK: Marks Dashboard (paparan + key in markah item).
  *
  * Keselamatan:
- *   - Skrin ini hanyalah antara muka. Semakan sesi, peranan dan validasi dibuat semula di server (catalog.get, grid.get).
- *   - Hanya dua panggilan: catalog.get dan grid.get. Tiada tulis markah, tiada simpan, tiada audit palsu.
+ *   - Skrin ini hanyalah antara muka. Semakan sesi, peranan, pintu tulis, julat dan konflik dibuat semula di server (catalog.get, grid.get, marks.set).
+ *   - Tiga panggilan sahaja: catalog.get, grid.get dan marks.set. Kemasukan hanya dibuka jika server memulangkan edit.on = true.
+ *   - Markah item sahaja. Tiada KA/PA/Akhir, tiada pengiraan. Semakan julat di sini hanya untuk kemudahan; server menolak nilai tidak sah.
  *   - Tiada innerHTML/eval: semua data dipaparkan dengan textContent / atribut sahaja. Tiada skrip inline (kecuali latar WebGL berhash).
  *   - Token hanya melalui ERPK_SESSION.callApi (guard.js) ke URL GAS yang dikunci. Tidak dilog.
  *   - No. KP pelajar TIDAK pernah diterima oleh halaman ini (server tidak menghantarnya).
@@ -26,11 +27,22 @@
     NETWORK: 'Tiada sambungan ke pelayan. Cuba lagi.',
     NOT_FOUND: 'Kelas atau unit tidak dijumpai.',
     BAD_REQUEST: 'Permintaan tidak sah.',
-    SERVER_ERROR: 'Ralat pelayan. Cuba lagi.'
+    SERVER_ERROR: 'Ralat pelayan. Cuba lagi.',
+    WRITE_DISABLED: 'Kemasukan markah belum dibuka untuk kelas ini.',
+    CLASS_CLOSED: 'Kelas ini ditutup. Rujukan sahaja.'
   };
+  var REJECT = { LOCKED: 'RPK dikunci (FINAL)', ENROLMENT_INACTIVE: 'Pelajar tidak aktif', NOT_IN_CLASS: 'Pelajar bukan dalam kelas ini',
+    BAD_ITEM: 'Item tidak sah untuk unit ini', BAD_VALUE: 'Nilai tidak sah', NO_ACTIVE_ATTEMPT: 'Data pelik: tiada percubaan aktif' };
+  var MODE_OFF = { WRITE_DISABLED: 'Paparan baca sahaja. Kemasukan markah belum dibuka untuk kelas ini.',
+    CLASS_CLOSED: 'Paparan baca sahaja. Kelas ini ditutup (rujukan).', FORBIDDEN: 'Paparan baca sahaja. Anda tidak dibenarkan menulis markah untuk kelas ini.' };
+  var KK_NEXT = { '': 'TELAH_DINILAI', TELAH_DINILAI: 'BELUM_DINILAI', BELUM_DINILAI: '' }; /* klik: kosong, Dinilai, Belum, kosong */
+  var KK_CLASS = { '': 'blank', TELAH_DINILAI: 'D', BELUM_DINILAI: 'B' };
+  var KK_TEXT = { '': 'Pilih', TELAH_DINILAI: 'Dinilai', BELUM_DINILAI: 'Belum' };
+  var MAX_BATCH = 40; /* sama dengan had server */
 
-  var S = { classes: [], units: [], clsId: null, group: null, unitCode: null, type: 'ALL', grid: null, sel: null, seq: 0, started: false };
-  var rowRefs = {};
+  var S = { classes: [], units: [], clsId: null, group: null, unitCode: null, type: 'ALL', grid: null, sel: null, seq: 0, started: false,
+            dirty: {}, saving: false };
+  var rowRefs = {}, colRefs = {};
   var $ = function (id) { return document.getElementById(id); };
 
   function el(tag, cls, text) {
@@ -82,6 +94,14 @@
   function unitsOfGroup(g) { return S.units.filter(function (u) { return u.group === g; }); }
   function curUnit() { return S.units.filter(function (u) { return u.group === S.group && u.code === S.unitCode; })[0] || null; }
 
+  function dirtyList() { return Object.keys(S.dirty).map(function (k) { return S.dirty[k]; }); }
+  function leaveOk() {
+    if (S.saving) return false;
+    if (!dirtyList().length) return true;
+    if (window.confirm('Ada perubahan belum disimpan. Buang dan teruskan?')) { S.dirty = {}; return true; }
+    return false;
+  }
+
   function chip(label, pressed, onclick, title) {
     var b = el('button', 'chip', label); b.type = 'button';
     b.setAttribute('aria-pressed', pressed ? 'true' : 'false');
@@ -95,21 +115,21 @@
     S.classes.forEach(function (c) {
       var lab = c.code + (c.status !== 'ACTIVE' ? ' · ' + (CLASS_STATUS[c.status] || c.status.toLowerCase()) : '');
       cc.appendChild(chip(lab, c.classId === S.clsId, function () {
-        if (S.clsId === c.classId) return;
+        if (S.clsId === c.classId || !leaveOk()) return;
         S.clsId = c.classId; S.sel = null; renderSelectors(); loadGrid();
       }, c.name + ' · ' + c.intake + ' · ' + c.year));
     });
     var gc = $('grpChips'); gc.textContent = '';
     groupsPresent().forEach(function (g) {
       gc.appendChild(chip(GROUP_LABEL[g] || g, g === S.group, function () {
-        if (S.group === g) return;
+        if (S.group === g || !leaveOk()) return;
         S.group = g; S.unitCode = unitsOfGroup(g)[0].code; S.type = 'ALL'; S.sel = null; renderSelectors(); loadGrid();
       }));
     });
     var uc = $('unitChips'); uc.textContent = '';
     unitsOfGroup(S.group).forEach(function (u) {
       uc.appendChild(chip(u.code, u.code === S.unitCode, function () {
-        if (S.unitCode === u.code) return;
+        if (S.unitCode === u.code || !leaveOk()) return;
         S.unitCode = u.code; S.type = 'ALL'; S.sel = null; renderSelectors(); loadGrid();
       }, u.name));
     });
@@ -193,8 +213,165 @@
     return p;
   }
 
+  /* Sel baca sahaja (paparan asal). */
+  function readCell(it, c, name, canFill, why) {
+    var v = el('div', 'val');
+    if (c.state === 'blank') {
+      v.classList.add(canFill ? 'blank' : 'empty');
+      if (!canFill) v.textContent = '–';
+      v.setAttribute('aria-label', name + ': belum diisi');
+    } else if (c.state === 'bad') {
+      v.classList.add('bad'); v.textContent = 'Ralat';
+      v.title = 'Data tidak sah dalam eRPK_DATA' + (c.raw ? ': ' + c.raw.slice(0, 40) : '');
+      v.setAttribute('aria-label', name + ': data tidak sah');
+    } else if (c.kk) {
+      v.classList.add(c.kk); v.textContent = c.kk === 'D' ? 'Dinilai' : 'Belum';
+      v.setAttribute('aria-label', name + ': ' + (c.kk === 'D' ? 'dinilai' : 'belum dinilai'));
+    } else {
+      v.textContent = c.text;
+      v.setAttribute('aria-label', name + ': ' + c.text);
+    }
+    if (why) v.title = why;
+    return v;
+  }
+
+  /* ───── Kemasukan markah (hanya jika server memulangkan edit.on) ───── */
+  function editOn() { return !!(S.grid && S.grid.edit && S.grid.edit.on === true); }
+  function keyOf(e, d) { return e + '|' + d; }
+  function baseOf(e, d) {
+    var mm = S.grid.marks[e], m = mm && has(mm, d) ? mm[d] : null;
+    return { s: m && m.s !== null && m.s !== undefined ? m.s : null, k: m && m.k ? str(m.k) : '' };
+  }
+  /* Teks → {ok, v} (v = nombor atau null untuk kosong). Semakan kemudahan sahaja; server mengesahkan semula. */
+  function parseNum(text, it) {
+    var t = text.trim().replace(',', '.');
+    if (t === '') return { ok: true, v: null };
+    if (!/^\d{1,3}(\.\d{1,2})?$/.test(t)) return { ok: false, why: 'Nombor sahaja, paling banyak 2 tempat perpuluhan' };
+    if (!(it.max > 0)) return { ok: false, why: 'Item tiada markah penuh' };
+    var x = Number(t);
+    if (x > it.max) return { ok: false, why: 'Melebihi markah penuh ' + it.max };
+    return { ok: true, v: x };
+  }
+  function sameAsBase(b, v, isStatus) {
+    var to = isStatus ? { s: null, k: v === null ? '' : v } : { s: v, k: '' };
+    return to.s === b.s && to.k === b.k;
+  }
+  function setDirty(s, it, v, ok, why, text) {
+    var key = keyOf(s.enrolmentId, it.id), b = baseOf(s.enrolmentId, it.id);
+    if (ok && sameAsBase(b, v, it.valueType === 'STATUS')) { delete S.dirty[key]; return false; }
+    S.dirty[key] = { e: s.enrolmentId, d: it.id, v: ok ? v : null, ok: ok, why: why || '', text: text, base: b };
+    return true;
+  }
+
+  function editCell(s, it, c, m, name) {
+    var key = keyOf(s.enrolmentId, it.id), dr = has(S.dirty, key) ? S.dirty[key] : null;
+    if (it.valueType === 'STATUS') {
+      var cur = dr ? (dr.v === null ? '' : dr.v) : baseOf(s.enrolmentId, it.id).k;
+      var kc = has(KK_CLASS, cur) ? cur : '';
+      var b = el('button', 'kk-btn ' + KK_CLASS[kc] + (dr ? ' dirty' : '') + (!dr && c.state === 'bad' ? ' bad' : ''), KK_TEXT[kc]);
+      b.type = 'button';
+      b.setAttribute('aria-label', name + ': ' + KK_TEXT[kc]);
+      if (!dr && c.state === 'bad') b.title = 'Data tidak sah dalam eRPK_DATA. Klik untuk membetulkan.';
+      b.addEventListener('click', function () {
+        if (S.saving) return;
+        var now = has(S.dirty, key) ? (S.dirty[key].v === null ? '' : S.dirty[key].v) : baseOf(s.enrolmentId, it.id).k;
+        var next = has(KK_NEXT, now) ? KK_NEXT[now] : 'TELAH_DINILAI';
+        setDirty(s, it, next === '' ? null : next, true, '', '');
+        rebuildGrid(); updateSaveBar();
+      });
+      return b;
+    }
+    var inp = el('input', 'num-in'); inp.type = 'text';
+    inp.setAttribute('inputmode', 'decimal'); inp.setAttribute('autocomplete', 'off'); inp.setAttribute('spellcheck', 'false'); inp.maxLength = 6;
+    var saved = c.state === 'ok' ? c.text : (c.state === 'bad' && m && m.s !== null && m.s !== undefined ? fmtNum(m.s) : '');
+    inp.value = dr ? dr.text : saved;
+    inp.setAttribute('aria-label', name + (it.max > 0 ? ' (penuh ' + it.max + ')' : ''));
+    function paint() {
+      var d = has(S.dirty, key) ? S.dirty[key] : null;
+      var bad = d ? !d.ok : (c.state === 'bad' && inp.value === saved);
+      inp.className = 'num-in' + (inp.value.trim() === '' ? ' blank' : '') + (bad ? ' bad' : '') + (d ? ' dirty' : '');
+      inp.title = d && !d.ok ? d.why : (bad ? 'Data tidak sah dalam eRPK_DATA' + (c.raw ? ': ' + c.raw.slice(0, 40) : '') : '');
+    }
+    paint();
+    inp.addEventListener('input', function () {
+      var r = parseNum(inp.value, it);
+      setDirty(s, it, r.ok ? r.v : null, r.ok, r.why, inp.value);
+      paint(); updateSaveBar();
+    });
+    inp.addEventListener('keydown', function (ev) {
+      var list = colRefs[it.id] || [], i = list.indexOf(inp);
+      if (ev.key === 'Enter' || ev.key === 'ArrowDown') { ev.preventDefault(); if (list[i + 1]) list[i + 1].focus(); }
+      else if (ev.key === 'ArrowUp') { ev.preventDefault(); if (list[i - 1]) list[i - 1].focus(); }
+      else if (ev.key === 'Escape') { inp.value = saved; delete S.dirty[key]; paint(); updateSaveBar(); }
+    });
+    (colRefs[it.id] = colRefs[it.id] || []).push(inp);
+    return inp;
+  }
+
+  function updateSaveBar() {
+    var bar = $('saveBar');
+    if (!editOn()) { bar.hidden = true; return; }
+    var list = dirtyList(), bad = list.filter(function (d) { return !d.ok; }).length, good = list.length - bad;
+    bar.hidden = false;
+    $('svInfo').textContent = !list.length ? 'Tiada perubahan' : (good + ' perubahan belum disimpan' + (bad ? ' · ' + bad + ' sel tidak sah (merah)' : ''));
+    $('svBtn').disabled = S.saving || good === 0 || bad > 0;
+    $('dcBtn').disabled = S.saving || list.length === 0;
+  }
+
+  function saveAll() {
+    if (S.saving || !editOn()) return;
+    var list = dirtyList();
+    if (!list.length || list.some(function (d) { return !d.ok; })) return;
+    var cls = curClass(), unit = curUnit(), g = S.grid;
+    if (!cls || !unit || !g) return;
+    S.saving = true; updateSaveBar(); setMsg('Menyimpan…', false);
+    var chunks = []; for (var i = 0; i < list.length; i += MAX_BATCH) chunks.push(list.slice(i, i + MAX_BATCH));
+    var tally = { ok: 0, conflict: 0, rejected: 0 };
+    function finish(failed) {
+      S.saving = false;
+      if (S.grid !== g) return;
+      renderAll(); updateSaveBar();
+      var parts = [];
+      if (tally.ok) parts.push('Disimpan: ' + tally.ok + ' sel.');
+      if (tally.conflict) parts.push(tally.conflict + ' sel telah diubah oleh pengguna lain; nilai terkini dipaparkan. Semak dan taip semula jika perlu.');
+      if (tally.rejected) parts.push(tally.rejected + ' sel ditolak (merah, tuding untuk sebab).');
+      if (failed) parts.push(errText(failed) + ' Perubahan anda masih ada; tekan Simpan untuk cuba lagi (selamat diulang).');
+      if (!parts.length) parts.push('Tiada perubahan.');
+      setMsg(parts.join(' '), !!(failed || tally.rejected || tally.conflict));
+    }
+    function next(n) {
+      if (n >= chunks.length) return finish(null);
+      var chunk = chunks[n];
+      api({ action: 'marks.set', classId: cls.classId, unitCode: unit.code,
+            changes: chunk.map(function (d) { return { e: d.e, d: d.d, v: d.v, b: d.base }; }) }).then(function (res) {
+        if (!res || res.ok !== true || !Array.isArray(res.results) || res.results.length !== chunk.length) { return finish(res && res.ok ? { code: 'SERVER_ERROR' } : res); }
+        res.results.forEach(function (r, j) {
+          var d = chunk[j], key = keyOf(d.e, d.d);
+          if (!r || typeof r.r !== 'string') return;
+          if (r.r === 'OK' || r.r === 'NOOP' || r.r === 'CONFLICT') {
+            if (r.cell && typeof r.cell === 'object') (g.marks[d.e] = g.marks[d.e] || {})[d.d] = { s: r.cell.s === undefined ? null : r.cell.s, k: str(r.cell.k), n: r.cell.n, t: r.cell.t };
+            delete S.dirty[key];
+            if (r.r === 'CONFLICT') tally.conflict++; else tally.ok++;
+          } else if (r.r === 'REJECTED') {
+            if (has(S.dirty, key)) { S.dirty[key].ok = false; S.dirty[key].why = has(REJECT, r.code) ? REJECT[r.code] : 'Ditolak'; }
+            tally.rejected++;
+          }
+        });
+        if (typeof res.at === 'string') g.updatedAt = res.at;
+        next(n + 1);
+      });
+    }
+    next(0);
+  }
+
+  function discardAll() {
+    if (S.saving || !dirtyList().length) return;
+    if (!window.confirm('Buang semua perubahan yang belum disimpan?')) return;
+    S.dirty = {}; rebuildGrid(); updateSaveBar();
+  }
+
   function rebuildGrid() {
-    var g = S.grid, grid = $('grid'); rowRefs = {};
+    var g = S.grid, grid = $('grid'); rowRefs = {}; colRefs = {};
     grid.textContent = '';
     if (!g) return;
     var active = g.cls.status === 'ACTIVE';
@@ -234,31 +411,18 @@
       var sname = el('div', 'sname'); sname.appendChild(nameBtn); sname.appendChild(meta);
       row.appendChild(sname);
       shown.forEach(function (it) {
-        var c = cellOf(it, has(mm, it.id) ? mm[it.id] : null);
+        var m = has(mm, it.id) ? mm[it.id] : null;
+        var c = cellOf(it, m);
         var wrap = el('div', 'cell');
-        var v = el('div', 'val');
         var name = (s.name || '') + ' · ' + itemLabel(it);
-        if (c.state === 'blank') {
-          v.classList.add(active && !wd ? 'blank' : 'empty');
-          if (!(active && !wd)) v.textContent = '–';
-          v.setAttribute('aria-label', name + ': belum diisi');
-        } else if (c.state === 'bad') {
-          v.classList.add('bad'); v.textContent = 'Ralat';
-          v.title = 'Data tidak sah dalam eRPK_DATA' + (c.raw ? ': ' + c.raw.slice(0, 40) : '');
-          v.setAttribute('aria-label', name + ': data tidak sah');
-        } else if (c.kk) {
-          v.classList.add(c.kk); v.textContent = c.kk === 'D' ? 'Dinilai' : 'Belum';
-          v.setAttribute('aria-label', name + ': ' + (c.kk === 'D' ? 'dinilai' : 'belum dinilai'));
-        } else {
-          v.textContent = c.text;
-          v.setAttribute('aria-label', name + ': ' + c.text);
-        }
+        var locked = has(g.rpk, s.enrolmentId) && (g.rpk[s.enrolmentId].locked === true || g.rpk[s.enrolmentId].status === 'FINAL');
         if (c.state === 'ok' && c.n >= 2) {
           var r2 = el('i', 'r2', 'R2');
           r2.title = 'Attempt ' + c.n + ' aktif (daripada ' + c.t + ' percubaan)';
           wrap.appendChild(r2);
         }
-        wrap.appendChild(v);
+        if (editOn() && s.status === 'ACTIVE' && !locked) wrap.appendChild(editCell(s, it, c, m, name));
+        else wrap.appendChild(readCell(it, c, name, active && !wd, editOn() && locked ? 'RPK dikunci (FINAL): tidak boleh diubah' : ''));
         row.appendChild(wrap);
       });
       rowRefs[s.enrolmentId] = row;
@@ -339,11 +503,21 @@
         ? 'Kelas ini diarkibkan (batch telah tamat). Rujukan sahaja. Hanya markah yang telah dimigrasi ke eRPK dipaparkan; sel lain kosong.'
         : 'Kelas ini bukan aktif. Paparan rujukan sahaja.';
     }
-    renderTypeChips(); renderTiles(); rebuildGrid(); renderItems(); renderLife();
+    var mn = $('modeNote'), gh = $('gHelp');
+    if (editOn()) {
+      mn.textContent = 'Mod key in markah. Taip markah dalam grid, kemudian tekan Simpan. Markah penuh ikut item; kosong bermakna belum diisi (bukan sifar). KA, PA dan Akhir belum dipaparkan kerana peraturan pengiraan belum disahkan.';
+      gh.textContent = 'Enter atau anak panah bawah/atas: sel seterusnya. Esc: pulihkan sel. KK: klik untuk tukar Dinilai, Belum atau kosong. Sel kuning belum diisi; garis kuning bawah = belum disimpan.';
+    } else {
+      var why = S.grid.edit && typeof S.grid.edit.why === 'string' ? S.grid.edit.why : '';
+      mn.textContent = (has(MODE_OFF, why) ? MODE_OFF[why] : 'Paparan baca sahaja.') + ' Semua cikgu boleh melihat semua kelas. KA, PA dan Akhir belum dipaparkan kerana peraturan pengiraan belum disahkan.';
+      gh.textContent = 'Paparan baca sahaja. Klik nama pelajar untuk ringkasan di bawah. Item KK ialah status Dinilai atau Belum, tanpa skor.';
+    }
+    renderTypeChips(); renderTiles(); rebuildGrid(); renderItems(); renderLife(); updateSaveBar();
   }
 
   function clearView() {
-    S.grid = null; rowRefs = {};
+    S.grid = null; rowRefs = {}; colRefs = {}; S.dirty = {};
+    $('saveBar').hidden = true;
     $('grid').textContent = ''; $('typeChips').textContent = '';
     $('paperList').textContent = ''; $('pNote').textContent = '';
     ['tPct', 'tBlank', 'tErr', 'tKK', 'tUpd'].forEach(function (id) { $(id).textContent = '—'; });
@@ -360,7 +534,8 @@
   }
   function validGrid(res, cls, unit) {
     return res && res.ok === true && res.cls && res.unit && res.cls.classId === cls.classId && res.unit.code === unit.code &&
-      Array.isArray(res.items) && Array.isArray(res.students) && res.marks && typeof res.marks === 'object' && res.rpk && typeof res.rpk === 'object';
+      Array.isArray(res.items) && Array.isArray(res.students) && res.marks && typeof res.marks === 'object' && res.rpk && typeof res.rpk === 'object' &&
+      (res.edit === undefined || (res.edit && typeof res.edit.on === 'boolean'));
   }
 
   function loadGrid() {
@@ -401,6 +576,10 @@
   updateClock(); setInterval(updateClock, 15000);
   applyAnim();
   clearView();
+
+  $('svBtn').addEventListener('click', saveAll);
+  $('dcBtn').addEventListener('click', discardAll);
+  window.addEventListener('beforeunload', function (ev) { if (dirtyList().length) { ev.preventDefault(); ev.returnValue = ''; } });
 
   document.addEventListener('erpk:ready', init);
   if (window.ERPK_SESSION && window.ERPK_SESSION.user()) init();
