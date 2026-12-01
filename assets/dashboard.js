@@ -41,7 +41,7 @@
   var MAX_BATCH = 40; /* sama dengan had server */
 
   var S = { classes: [], units: [], clsId: null, group: null, unitCode: null, type: 'ALL', grid: null, sel: null, seq: 0, started: false,
-            dirty: {}, saving: false };
+            dirty: {}, saving: false, flash: {} };
   var rowRefs = {}, colRefs = {};
   var $ = function (id) { return document.getElementById(id); };
 
@@ -83,6 +83,17 @@
     m.className = 'notice' + (isErr ? ' err' : '');
   }
   function clearMsg() { var m = $('msg'); m.hidden = true; m.textContent = ''; }
+  var toastTimer = 0;
+  function toast(text, kind) {
+    var t = $('toast'); if (!t) return;
+    t.textContent = '';
+    var tick = el('span', 'ti', kind === 'ok' ? '✓' : '!'); tick.setAttribute('aria-hidden', 'true');
+    t.appendChild(tick); t.appendChild(el('span', 'tt', text));
+    t.className = 'toast ' + (kind || 'ok'); t.hidden = false;
+    void t.offsetWidth; t.className += ' show';
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.className = 'toast ' + (kind || 'ok'); setTimeout(function () { t.hidden = true; }, 350); }, kind === 'ok' ? 4200 : 8000);
+  }
 
   /* ───── Pilihan semasa ───── */
   function curClass() { return S.classes.filter(function (c) { return c.classId === S.clsId; })[0] || null; }
@@ -268,7 +279,7 @@
     if (it.valueType === 'STATUS') {
       var cur = dr ? (dr.v === null ? '' : dr.v) : baseOf(s.enrolmentId, it.id).k;
       var kc = has(KK_CLASS, cur) ? cur : '';
-      var b = el('button', 'kk-btn ' + KK_CLASS[kc] + (dr ? ' dirty' : '') + (!dr && c.state === 'bad' ? ' bad' : ''), KK_TEXT[kc]);
+      var b = el('button', 'kk-btn ' + KK_CLASS[kc] + (dr ? ' dirty' : '') + (!dr && c.state === 'bad' ? ' bad' : '') + (has(S.flash, key) ? ' saved' : ''), KK_TEXT[kc]);
       b.type = 'button';
       b.setAttribute('aria-label', name + ': ' + KK_TEXT[kc]);
       if (!dr && c.state === 'bad') b.title = 'Data tidak sah dalam eRPK_DATA. Klik untuk membetulkan.';
@@ -289,7 +300,7 @@
     function paint() {
       var d = has(S.dirty, key) ? S.dirty[key] : null;
       var bad = d ? !d.ok : (c.state === 'bad' && inp.value === saved);
-      inp.className = 'num-in' + (inp.value.trim() === '' ? ' blank' : '') + (bad ? ' bad' : '') + (d ? ' dirty' : '');
+      inp.className = 'num-in' + (inp.value.trim() === '' ? ' blank' : '') + (bad ? ' bad' : '') + (d ? ' dirty' : '') + (!d && has(S.flash, key) ? ' saved' : '');
       inp.title = d && !d.ok ? d.why : (bad ? 'Data tidak sah dalam eRPK_DATA' + (c.raw ? ': ' + c.raw.slice(0, 40) : '') : '');
     }
     paint();
@@ -315,6 +326,9 @@
     bar.hidden = false;
     $('svInfo').textContent = !list.length ? 'Tiada perubahan' : (good + ' perubahan belum disimpan' + (bad ? ' · ' + bad + ' sel tidak sah (merah)' : ''));
     $('svBtn').disabled = S.saving || good === 0 || bad > 0;
+    $('svBtn').className = 'chip go' + (S.saving ? ' busy' : '');
+    $('svBtn').textContent = S.saving ? 'Menyimpan…' : 'Simpan';
+    $('svBtn').setAttribute('aria-busy', S.saving ? 'true' : 'false');
     $('dcBtn').disabled = S.saving || list.length === 0;
   }
 
@@ -324,7 +338,7 @@
     if (!list.length || list.some(function (d) { return !d.ok; })) return;
     var cls = curClass(), unit = curUnit(), g = S.grid;
     if (!cls || !unit || !g) return;
-    S.saving = true; updateSaveBar(); setMsg('Menyimpan…', false);
+    S.saving = true; S.flash = {}; updateSaveBar(); $('svInfo').textContent = 'Menyimpan ' + list.length + ' markah…'; setMsg('Menyimpan…', false);
     var chunks = []; for (var i = 0; i < list.length; i += MAX_BATCH) chunks.push(list.slice(i, i + MAX_BATCH));
     var tally = { ok: 0, conflict: 0, rejected: 0 };
     function finish(failed) {
@@ -337,7 +351,10 @@
       if (tally.rejected) parts.push(tally.rejected + ' sel ditolak (merah, tuding untuk sebab).');
       if (failed) parts.push(errText(failed) + ' Perubahan anda masih ada; tekan Simpan untuk cuba lagi (selamat diulang).');
       if (!parts.length) parts.push('Tiada perubahan.');
-      setMsg(parts.join(' '), !!(failed || tally.rejected || tally.conflict));
+      var bad = !!(failed || tally.rejected || tally.conflict);
+      setMsg(parts.join(' '), bad);
+      toast(bad ? parts.join(' ') : (tally.ok ? 'Berjaya disimpan: ' + tally.ok + ' markah' : 'Tiada perubahan untuk disimpan'), bad ? 'err' : 'ok');
+      setTimeout(function () { S.flash = {}; var q = document.querySelectorAll('.saved'); for (var i = 0; i < q.length; i++) q[i].classList.remove('saved'); }, 1800);
     }
     function next(n) {
       if (n >= chunks.length) return finish(null);
@@ -351,7 +368,7 @@
           if (r.r === 'OK' || r.r === 'NOOP' || r.r === 'CONFLICT') {
             if (r.cell && typeof r.cell === 'object') (g.marks[d.e] = g.marks[d.e] || {})[d.d] = { s: r.cell.s === undefined ? null : r.cell.s, k: str(r.cell.k), n: r.cell.n, t: r.cell.t };
             delete S.dirty[key];
-            if (r.r === 'CONFLICT') tally.conflict++; else tally.ok++;
+            if (r.r === 'CONFLICT') tally.conflict++; else { tally.ok++; if (r.r === 'OK') S.flash[key] = 1; }
           } else if (r.r === 'REJECTED') {
             if (has(S.dirty, key)) { S.dirty[key].ok = false; S.dirty[key].why = has(REJECT, r.code) ? REJECT[r.code] : 'Ditolak'; }
             tally.rejected++;
