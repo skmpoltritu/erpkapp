@@ -36,6 +36,7 @@ function makeSheet(rows, opts = {}) {
 
 function freshEnv(userRows, claimsByToken = {}, opts = {}) {
   const sheets = { USERS: makeSheet([USERS_HEADER, ...userRows]), AUDIT_LOG: makeSheet([AUDIT_HEADER]) };
+  Object.entries(opts.extraSheets || {}).forEach(([n, rows]) => { sheets[n] = makeSheet(rows); }); // tab data akademik untuk ujian baca sahaja
   const cache = new Map();
   cache.ttls = new Map(); // TTL yang diminta bagi setiap kunci (untuk ujian had kadar)
   const locks = { wait: 0, release: 0 };
