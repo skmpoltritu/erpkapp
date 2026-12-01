@@ -14,6 +14,8 @@ Paparan web untuk eRPK (SKM OLP, ITU): log masuk Google, urus pengguna (Superadm
 - `tests/login.test.js`: ujian mock untuk logik log masuk (`node tests/login.test.js`).
 - `tests/users.test.js`: ujian mock untuk urus pengguna dan ikatan sesi (`node tests/users.test.js`).
 - `tests/catalog.test.js`: ujian mock untuk `catalog.get` dan `grid.get` (`node tests/catalog.test.js`).
+- `tests/marks.test.js`: ujian mock penulisan markah, konflik, audit dan gulung balik.
+- `tests/grid-cache.test.js`: ujian mock cache grid, bacaan berkelompok dan invalidasi (`node tests/grid-cache.test.js`).
 - `tests/security.test.js`: ujian keselamatan statik (`node tests/security.test.js`).
 
 Jalankan semua ujian: `for f in tests/*.test.js; do node $f || break; done`
@@ -50,3 +52,32 @@ Semua ujian di atas guna Google palsu (mock), jadi tidak membuktikan log masuk G
 
 Repo ini awam. Ia tidak mengandungi rahsia, data pelajar, atau pautan dan ID spreadsheet atau Drive; jangan tambah. Client ID Google ialah nilai awam.
 Dokumentasi dan keputusan projek berada dalam repo `skmpoltritu/erpk` (persendirian).
+
+## Grid cache — perubahan branch, belum live
+
+`grid.get` berkongsi satu pemegang fail untuk semua tab akademik, membaca setiap tab sekali dan membina indeks di memori. Untuk `STUDENTS`, header dibaca dahulu, kemudian hanya blok lajur dalam senarai putih dibaca; julat yang mengandungi nilai IC tidak disentuh.
+
+Snapshot item, pelajar, markah, status RPK dan masa kemas kini dicache selama 30 saat bagi setiap kelas/unit. Sesi, rekod pengguna/peranan, kelas, unit aktif dan `edit`/pintu tulis disemak segar setiap kali. Cache ini berkongsi data mengikut polisi sementara DEC-038 (semua peranan aktif boleh melihat semua kelas); apabila DEC-037 dibina, skop kebenaran mesti disemak sebelum menggunakan snapshot.
+
+Cache miss mengambil kunci skrip yang sama dengan `marks.set`, menyemak cache sekali lagi, kemudian membaca sumber dan mengisi cache ketika kunci masih dipegang. `marks.set` membatalkan snapshot kelas/unit **sebelum** mutasi pertama dalam kunci itu dan menjalankan `SpreadsheetApp.flush()` sebelum melepaskan kunci, termasuk selepas gulung balik. Dengan susunan ini, pembaca yang menunggu tidak mengisi semula snapshot sebelum simpan. NOOP/CONFLICT/REJECTED tanpa mutasi tidak membuang cache. Jika invalidasi gagal, simpan ditolak sebelum sebarang mutasi; cache get/put yang gagal pula beralih kepada bacaan segar. Payload melebihi 95,000 bait UTF-8 dilangkau daripada cache.
+
+Perubahan sumber di luar `marks.set` (termasuk status RPK, enrolmen dan definisi item) boleh mengambil sehingga 30 saat untuk terlihat. Penulisan sentiasa menyemak data dan kunci RPK segar, dan tidak mempercayai snapshot. Tiada tindakan pengurusan RPK/batch baharu dibina dalam perubahan ini.
+
+Pengukuran menggunakan **data sintetik sahaja**, 12 pelajar × 23 item:
+
+| Panggilan per `grid.get` | Asal | Baharu: cache miss | Baharu: cache hit |
+| --- | ---: | ---: | ---: |
+| Buka fail Sheets | 8 | 2 | 2 |
+| `getValues()` termasuk semakan pengguna | 8 | 10 | 3 |
+
+Cache miss menambah dua bacaan untuk mengelakkan nilai IC daripada dibaca; jumlah bacaan tidak meningkat apabila bilangan pelajar dinaikkan daripada 1 kepada 12 dan 120. Cache hit membaca `USERS`, `CLASSES` dan `ACADEMIC_UNITS` sahaja. Respons sebelum/selepas mempunyai hash yang sama untuk fixture pengukuran.
+
+Jalankan ukuran panggilan (bukan masa Google sebenar): `node tests/grid-cache.test.js --measure`.
+
+- **PASS:** 266 ujian tempatan (238 asal + 28 baharu), termasuk keselamatan statik CSP dan kawalan sesi/peranan.
+- **FAIL:** 0 dalam suite tempatan.
+- **NOT VERIFIED:** latensi Google sebenar, eksekusi Google bertindih, kuota dan cache pada Apps Script sebenar. Simulasi susunan pembaca/penulis bukan bukti concurrency Google.
+- **Status penghantaran:** branch/PR sahaja; tiada deployment Apps Script, perubahan data rasmi atau Script Properties. Kontrak API dan pengiraan akademik tidak berubah. Pulihkan `Code.gs` sebelum perubahan ini untuk membatalkan cadangan kod; backend live belum disentuh.
+
+Rujukan API: [Cache](https://developers.google.com/apps-script/reference/cache/cache), [Lock](https://developers.google.com/apps-script/reference/lock/lock).
+

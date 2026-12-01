@@ -41,6 +41,8 @@ var ERPK = {
   MARK_BATCH_MAX: 40,                      // had perubahan bagi satu permintaan marks.set
   MARK_DECIMALS: 2,                        // markah berangka: paling banyak 2 tempat perpuluhan (belum disahkan penyelaras)
   MARK_SOURCE: 'WEB',
+  GRID_CACHE_TTL_SEC: 30,                 // data grid sahaja; sesi, peranan, kelas, unit dan pintu tulis dibaca segar
+  GRID_CACHE_MAX_BYTES: 95000,            // di bawah had CacheService 100 KB; payload besar dibaca tanpa cache
   MARK_REQUIRED: ['mark_attempt_id', 'enrolment_id', 'assessment_definition_id', 'attempt_no', 'numeric_score', 'status_value',
                   'active_for_calculation', 'entry_status', 'entered_by', 'entered_at', 'updated_by', 'updated_at', 'source', 'notes'],
   STATUS_VALUES: ['BELUM_DINILAI', 'TELAH_DINILAI']
@@ -483,15 +485,69 @@ function handleGridGet_(req) {
   if (typeof req.classId !== 'string' || !CLASS_ID_RE.test(req.classId)) return fail_('BAD_REQUEST', 'classId');
   if (typeof req.unitCode !== 'string' || !UNIT_CODE_RE.test(req.unitCode)) return fail_('BAD_REQUEST', 'unitCode');
 
-  var cls = readTable_('CLASSES').filter(function (c) { return str_(c.class_id) === req.classId; })[0];
+  // Satu pemegang fail untuk semua tab akademik. Kelas/unit tidak dicache: status kawalan mesti segar.
+  var data = openData_();
+  var cls = readTable_('CLASSES', data).filter(function (c) { return str_(c.class_id) === req.classId; })[0];
   if (!cls) return fail_('NOT_FOUND', 'classId');
-  var unit = readTable_('ACADEMIC_UNITS').filter(function (u) {
+  var unit = readTable_('ACADEMIC_UNITS', data).filter(function (u) {
     return str_(u.unit_code) === req.unitCode && str_(u.status) === 'ACTIVE';
   })[0];
   if (!unit) return fail_('NOT_FOUND', 'unitCode');
 
   var unitId = str_(unit.academic_unit_id);
-  var items = readTable_('ASSESSMENT_DEFINITIONS').filter(function (d) {
+  var grid = gridData_(data, req.classId, req.unitCode, unitId);
+  var why = marksEditState_(user, cls, req.unitCode); // jangan cache kebenaran atau pintu tulis
+  return {
+    ok: true,
+    cls: { classId: str_(cls.class_id), code: str_(cls.class_code), name: str_(cls.class_name),
+           intake: str_(cls.intake_code), year: str_(cls.academic_year), status: str_(cls.status) },
+    unit: { unitId: unitId, group: str_(unit.academic_group), code: str_(unit.unit_code), name: str_(unit.unit_name) },
+    items: grid.items, students: grid.students, marks: grid.marks, rpk: grid.rpk, updatedAt: grid.updatedAt,
+    edit: { on: why === '', why: why }
+  };
+}
+
+/** Hanya snapshot data kelas/unit. Semakan sesi/peranan dan metadata kawalan dibuat sebelum memanggil ini. */
+function gridCacheKey_(classId, unitCode) { return 'GRID_v1:' + classId + ':' + unitCode; }
+
+function readGridCache_(cache, key, unitId) {
+  try {
+    var entry = JSON.parse(cache.get(key));
+    var g = entry && entry.grid;
+    if (entry && entry.unitId === unitId && g && Array.isArray(g.items) && Array.isArray(g.students) &&
+        g.marks && typeof g.marks === 'object' && g.rpk && typeof g.rpk === 'object' && typeof g.updatedAt === 'string') return g;
+  } catch (e) { /* cache hilang/rosak/gagal: baca sumber semula, jangan log payload */ }
+  return null;
+}
+
+function gridData_(data, classId, unitCode, unitId) {
+  var cache = CacheService.getScriptCache(), key = gridCacheKey_(classId, unitCode);
+  var grid = readGridCache_(cache, key, unitId);
+  if (grid) return grid;
+  // Kunci yang SAMA dengan marks.set: bacaan lama tidak boleh mengisi semula cache selepas simpan.
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    grid = readGridCache_(cache, key, unitId);
+    if (grid) return grid; // permintaan lain mungkin sudah mengisi ketika kita menunggu
+    grid = buildGrid_(data, classId, unitId);
+    try {
+      var raw = JSON.stringify({ unitId: unitId, grid: grid });
+      if (Utilities.newBlob(raw).getBytes().length <= ERPK.GRID_CACHE_MAX_BYTES) cache.put(key, raw, ERPK.GRID_CACHE_TTL_SEC);
+    } catch (e) { /* cache hanya untuk kelajuan; respons segar tetap dipulangkan */ }
+    return grid;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Panggil dalam kunci tulis SEBELUM mutasi. Jika invalidasi gagal, tiada markah boleh berubah. */
+function invalidateGridCache_(classId, unitCode) {
+  CacheService.getScriptCache().remove(gridCacheKey_(classId, unitCode));
+}
+
+function buildGrid_(data, classId, unitId) {
+  var items = readTable_('ASSESSMENT_DEFINITIONS', data).filter(function (d) {
     return str_(d.academic_unit_id) === unitId && str_(d.status) === 'ACTIVE';
   }).sort(function (a, b) { return num_(a.sequence) - num_(b.sequence); }).map(function (d) {
     return { id: str_(d.assessment_definition_id), type: str_(d.assessment_type), no: num_(d.item_no), label: str_(d.display_label),
@@ -500,13 +556,13 @@ function handleGridGet_(req) {
   var itemById = {};
   items.forEach(function (i) { itemById[i.id] = i; });
 
-  var enrolments = readTable_('ENROLMENTS').filter(function (e) { return str_(e.class_id) === req.classId; })
+  var enrolments = readTable_('ENROLMENTS', data).filter(function (e) { return str_(e.class_id) === classId; })
     .sort(function (a, b) {
       var oa = num_(a.display_order), ob = num_(b.display_order);
       return oa !== ob ? oa - ob : (str_(a.enrolment_id) < str_(b.enrolment_id) ? -1 : 1);
     });
   var studentById = {};
-  readTable_('STUDENTS').forEach(function (s) { studentById[str_(s.student_id)] = s; });
+  readTable_('STUDENTS', data).forEach(function (s) { studentById[str_(s.student_id)] = s; });
   var students = enrolments.map(function (e) {
     var s = studentById[str_(e.student_id)] || {};
     return { enrolmentId: str_(e.enrolment_id), studentId: str_(e.student_id), matrix: str_(s.matrix_number),
@@ -516,7 +572,7 @@ function handleGridGet_(req) {
   students.forEach(function (s) { enrSet[s.enrolmentId] = true; });
 
   var best = {}, total = {}, updatedAt = '', updatedMs = -Infinity;
-  readTable_('MARK_ATTEMPTS').forEach(function (m) {
+  readTable_('MARK_ATTEMPTS', data).forEach(function (m) {
     var e = str_(m.enrolment_id), d = str_(m.assessment_definition_id);
     if (!enrSet[e] || !itemById[d]) return;
     var key = e + '|' + d;
@@ -537,19 +593,12 @@ function handleGridGet_(req) {
   });
 
   var rpk = {};
-  readTable_('RPK_STATUS').forEach(function (r) {
+  readTable_('RPK_STATUS', data).forEach(function (r) {
     var e = str_(r.enrolment_id);
     if (enrSet[e]) rpk[e] = { status: str_(r.rpk_status), locked: isTrue_(r.locked) };
   });
 
-  return {
-    ok: true,
-    cls: { classId: str_(cls.class_id), code: str_(cls.class_code), name: str_(cls.class_name),
-           intake: str_(cls.intake_code), year: str_(cls.academic_year), status: str_(cls.status) },
-    unit: { unitId: unitId, group: str_(unit.academic_group), code: str_(unit.unit_code), name: str_(unit.unit_name) },
-    items: items, students: students, marks: marks, rpk: rpk, updatedAt: updatedAt,
-    edit: (function () { var why = marksEditState_(user, cls, req.unitCode); return { on: why === '', why: why }; })()
-  };
+  return { items: items, students: students, marks: marks, rpk: rpk, updatedAt: updatedAt };
 }
 
 /** Satu sel markah. 0 kekal 0 (bukan kosong). Nilai tidak dikenali TIDAK dinormalkan senyap: ditanda bad dan dipaparkan sebagai ralat. */
@@ -691,28 +740,31 @@ function handleMarksSet_(req) {
 
   var lock = LockService.getScriptLock();
   lock.waitLock(10000);
-  var undo = [], audited = [];
+  var undo = [], audited = [], cacheInvalidated = false;
   try {
-    var cls = readTable_('CLASSES').filter(function (c) { return str_(c.class_id) === req.classId; })[0];
+    user = getSession_(req.sessionToken); // peranan/status mungkin berubah ketika menunggu kunci
+    if (!user) return fail_('SESSION_INVALID');
+    var data = openData_();
+    var cls = readTable_('CLASSES', data).filter(function (c) { return str_(c.class_id) === req.classId; })[0];
     if (!cls) return fail_('NOT_FOUND', 'classId');
     var why = marksEditState_(user, cls, req.unitCode);
     if (why) return fail_(why);
-    var unit = readTable_('ACADEMIC_UNITS').filter(function (u) {
+    var unit = readTable_('ACADEMIC_UNITS', data).filter(function (u) {
       return str_(u.unit_code) === req.unitCode && str_(u.status) === 'ACTIVE';
     })[0];
     if (!unit) return fail_('NOT_FOUND', 'unitCode');
     var unitId = str_(unit.academic_unit_id);
 
     var itemById = {};
-    readTable_('ASSESSMENT_DEFINITIONS').forEach(function (d) {
+    readTable_('ASSESSMENT_DEFINITIONS', data).forEach(function (d) {
       if (str_(d.academic_unit_id) === unitId && str_(d.status) === 'ACTIVE') {
         itemById[str_(d.assessment_definition_id)] = { valueType: str_(d.value_type), max: num_(d.max_score) };
       }
     });
     var enrById = {};
-    readTable_('ENROLMENTS').forEach(function (e) { if (str_(e.class_id) === req.classId) enrById[str_(e.enrolment_id)] = e; });
+    readTable_('ENROLMENTS', data).forEach(function (e) { if (str_(e.class_id) === req.classId) enrById[str_(e.enrolment_id)] = e; });
     var lockedById = {};
-    readTable_('RPK_STATUS').forEach(function (r) {
+    readTable_('RPK_STATUS', data).forEach(function (r) {
       lockedById[str_(r.enrolment_id)] = isTrue_(r.locked) || str_(r.rpk_status) === 'FINAL';
     });
 
@@ -744,6 +796,10 @@ function handleMarksSet_(req) {
     var at = isoNow_();
     audited = [];
     var reasonOf = function (ch) { return ch.e + ' ' + ch.d + ' ' + req.classId + ' ' + req.unitCode; };
+    if (plan.length) {
+      invalidateGridCache_(req.classId, req.unitCode); // termasuk cubaan yang kemudian digulung balik
+      cacheInvalidated = true;
+    }
     plan.forEach(function (p) {
       var ch = p.ch, to = p.ev.to, kind = p.ev.kind, id, old, action;
       if (kind === 'CREATE') {
@@ -786,7 +842,11 @@ function handleMarksSet_(req) {
     }
     throw err;
   } finally {
-    lock.releaseLock();
+    try {
+      if (cacheInvalidated) SpreadsheetApp.flush(); // mutasi/gulung balik selesai sebelum cache miss boleh membaca
+    } finally {
+      lock.releaseLock();
+    }
   }
 }
 
@@ -812,18 +872,40 @@ function rollbackMarks_(undo) {
   }
 }
 
-function readTable_(name) {
+function readTable_(name, data) {
   var cols = DATA_COLS[name];
   if (!cols) throw new Error('Jadual tidak dikenali: ' + name);
-  var sh = openData_().getSheetByName(name);
+  var sh = (data || openData_()).getSheetByName(name);
   if (!sh) throw new Error('Tab ' + name + ' tiada');
-  var values = sh.getDataRange().getValues();
-  var header = (values[0] || []).map(String);
+  // STUDENTS mempunyai IC di antara lajur paparan dan status. Baca header dahulu;
+  // data hanya dalam blok lajur yang dibenarkan, jadi nilai IC tidak dibaca pun.
+  var values, header, count;
+  if (name === 'STUDENTS') {
+    count = sh.getLastRow();
+    header = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(String);
+  } else {
+    values = sh.getDataRange().getValues(); // sekali setiap tab, pemprosesan baris di memori
+    header = (values[0] || []).map(String);
+  }
   var idx = cols.map(function (c) {
     var i = header.indexOf(c);
     if (i < 0) throw new Error('Lajur ' + c + ' tiada dalam ' + name); // gagal-tutup: jangan teka
     return i;
   });
+  if (!values) {
+    values = [header];
+    for (var row = 1; row < count; row++) values.push([]);
+    var ordered = idx.slice().sort(function (a, b) { return a - b; }), blocks = [];
+    ordered.forEach(function (col) {
+      var last = blocks[blocks.length - 1];
+      if (last && col === last.end + 1) last.end = col;
+      else blocks.push({ start: col, end: col });
+    });
+    if (count > 1) blocks.forEach(function (b) {
+      var cells = sh.getRange(2, b.start + 1, count - 1, b.end - b.start + 1).getValues();
+      cells.forEach(function (r, i) { r.forEach(function (v, j) { values[i + 1][b.start + j] = v; }); });
+    });
+  }
   var rows = [];
   for (var r = 1; r < values.length; r++) {
     var o = {};
@@ -988,3 +1070,4 @@ function json_(o) {
 function str_(v) { return v === null || v === undefined ? '' : String(v).trim(); }
 function nowSec_() { return Math.floor(Date.now() / 1000); }
 function isoNow_() { return Utilities.formatDate(new Date(), ERPK.TZ, "yyyy-MM-dd'T'HH:mm:ssXXX"); }
+

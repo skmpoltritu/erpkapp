@@ -11,11 +11,14 @@ const CODE_PATH = process.env.ERPK_CODE_GS || path.join(__dirname, '../backend/C
 /* Sheet palsu: nombor-seperti-teks jadi Number kecuali sel berformat '@' (meniru Sheets) */
 function makeSheet(rows, opts = {}) {
   const data = rows.map(r => r.slice());
-  const textCells = new Set();
+  const textCells = new Set(), reads = [];
   const key = (r, c) => r + ',' + c;
   const rangeOf = (r, c, nr = 1, nc = 1) => ({
     getValue: () => (data[r - 1] || [])[c - 1] ?? '',
-    getValues: () => Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => (data[r - 1 + i] || [])[c - 1 + j] ?? '')),
+    getValues: () => {
+      reads.push({ row: r, col: c, rows: nr, cols: nc });
+      return Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => (data[r - 1 + i] || [])[c - 1 + j] ?? ''));
+    },
     setNumberFormat(f) { if (f === '@') textCells.add(key(r, c)); return this; },
     setValue(v) {
       while (data.length < r) data.push([]);
@@ -25,12 +28,16 @@ function makeSheet(rows, opts = {}) {
     }
   });
   return {
-    data,
-    getDataRange: () => ({ getValues: () => data.map(r => r.slice()) }),
+    data, reads,
+    getDataRange: () => ({ getValues: () => {
+      reads.push({ row: 1, col: 1, rows: data.length, cols: Math.max(0, ...data.map(r => r.length)) });
+      return data.map(r => r.slice());
+    } }),
     getRange: rangeOf,
     appendRow(r) { if (opts.appendThrows) throw new Error('APPEND_FAIL'); data.push(r.slice()); },
     deleteRow(r) { data.splice(r - 1, 1); },
-    getLastRow: () => data.length
+    getLastRow: () => data.length,
+    getLastColumn: () => Math.max(0, ...data.map(r => r.length))
   };
 }
 
@@ -38,20 +45,32 @@ function freshEnv(userRows, claimsByToken = {}, opts = {}) {
   const sheets = { USERS: makeSheet([USERS_HEADER, ...userRows]), AUDIT_LOG: makeSheet([AUDIT_HEADER]) };
   Object.entries(opts.extraSheets || {}).forEach(([n, rows]) => { sheets[n] = makeSheet(rows); }); // tab data akademik untuk ujian baca sahaja
   const cache = new Map();
+  cache.expires = new Map();
+  cache.clock = NOW;
+  cache.advance = seconds => { cache.clock += seconds; };
   cache.ttls = new Map(); // TTL yang diminta bagi setiap kunci (untuk ujian had kadar)
-  const locks = { wait: 0, release: 0 };
+  const locks = { wait: 0, release: 0, held: false };
+  const metrics = { opens: 0, flushes: 0 };
   const ctx = {
     console: { log() {}, error() {}, warn() {} },
     Utilities: {
       getUuid: () => crypto.randomUUID(),
+      newBlob: raw => ({ getBytes: () => Array.from(Buffer.from(raw, 'utf8')) }),
       DigestAlgorithm: { SHA_256: 'sha256' }, Charset: { UTF_8: 'utf8' },
       computeDigest: (_a, s) => Array.from(crypto.createHash('sha256').update(s, 'utf8').digest()).map(b => (b > 127 ? b - 256 : b)),
       formatDate: (_d, _tz, fmt) => (fmt.includes('XXX') ? new Date().toISOString().slice(0, 19) + '+08:00' : '20261130000000')
     },
-    CacheService: { getScriptCache: () => ({ put: (k, v, ttl) => { cache.set(k, v); cache.ttls.set(k, ttl); }, get: k => cache.get(k) ?? null, remove: k => cache.delete(k) }) },
-    LockService: { getScriptLock: () => ({ waitLock() { locks.wait++; if (locks.onWait) locks.onWait(); }, releaseLock() { locks.release++; } }) },
+    CacheService: { getScriptCache: () => ({
+      put: (k, v, ttl) => { cache.set(k, v); cache.ttls.set(k, ttl); cache.expires.set(k, cache.clock + ttl); },
+      get: k => {
+        if (cache.expires.has(k) && cache.expires.get(k) <= cache.clock) { cache.delete(k); cache.expires.delete(k); }
+        return cache.get(k) ?? null;
+      },
+      remove: k => { cache.delete(k); cache.expires.delete(k); }
+    }) },
+    LockService: { getScriptLock: () => ({ waitLock() { locks.wait++; if (locks.onWait) locks.onWait(); locks.held = true; }, releaseLock() { locks.release++; locks.held = false; } }) },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => (opts.props && Object.prototype.hasOwnProperty.call(opts.props, k) ? opts.props[k] : 'TEST_ID') }) },
-    SpreadsheetApp: { openById: () => ({ getSheetByName: n => sheets[n] || null }) },
+    SpreadsheetApp: { openById: () => { metrics.opens++; return { getSheetByName: n => sheets[n] || null }; }, flush: () => { metrics.flushes++; } },
     UrlFetchApp: { fetch: url => {
       const tok = decodeURIComponent(url.split('id_token=')[1]);
       const c = claimsByToken[tok];
@@ -62,7 +81,7 @@ function freshEnv(userRows, claimsByToken = {}, opts = {}) {
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(CODE_PATH, 'utf8'), ctx);
   if (opts.auditThrows) sheets.AUDIT_LOG.appendRow = () => { throw new Error('AUDIT_FAIL'); };
-  return { ctx, sheets, cache, locks };
+  return { ctx, sheets, cache, locks, metrics };
 }
 
 const tok = n => (n + '.').padEnd(150, 'x');
@@ -86,3 +105,4 @@ function finish() {
 }
 
 module.exports = { CLIENT_ID, NOW, USERS_HEADER, AUDIT_HEADER, makeSheet, freshEnv, tok, claimsFor, userRow, post, t, eq, finish };
+
