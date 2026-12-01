@@ -1,17 +1,19 @@
 # eRPK app
 
-Paparan web untuk eRPK (SKM OLP, ITU): log masuk Google, urus pengguna (Superadmin sahaja) dan papan markah (pratonton).
+Paparan web untuk eRPK (SKM OLP, ITU): log masuk Google, urus pengguna (Superadmin sahaja) dan papan markah (baca sahaja).
 
 - `index.html`: halaman log masuk (Google Identity Services). Selepas berjaya, terus ke `dashboard.html`.
-- `dashboard.html`: pratonton papan markah. Data rekaan, belum disambung ke eRPK_DATA. Dikawal oleh `assets/guard.js`.
+- `dashboard.html`: papan markah sebenar, BACA SAHAJA. Data terus daripada eRPK_DATA melalui `catalog.get` dan `grid.get`. Tiada kemasukan markah dan tiada KA/PA/Akhir (peraturan belum disahkan). Dikawal oleh `assets/guard.js`.
 - `pengguna.html`: skrin "Urus pengguna" untuk SUPERADMIN sahaja (senarai, tambah, tukar nama atau peranan, nyahaktif dan aktifkan semula). Tiada fungsi padam. Halaman ini hanya antara muka; semakan sebenar dibuat di server.
 - `assets/guard.js`: pengawal sesi (sahkan sesi melalui API, kunci halaman jika gagal, butang Log keluar, pautan "Urus pengguna" untuk SUPERADMIN).
 - `assets/pengguna.js`, `assets/pengguna.css`: skrip dan gaya skrin Urus pengguna (tiada skrip inline).
-- `backend/Code.gs`: Google Apps Script (v2). Log masuk dan sesi (`login`, `me`, `logout`) serta `users.list`, `users.create`, `users.update` (SUPERADMIN sahaja).
+- `assets/dashboard.js`: logik papan markah (baca sahaja; DOM dibina dengan `textContent`, tiada `innerHTML`).
+- `backend/Code.gs`: Google Apps Script. Log masuk dan sesi (`login`, `me`, `logout`), `users.list`, `users.create`, `users.update` (SUPERADMIN sahaja), dan data akademik baca sahaja `catalog.get`, `grid.get` (semua peranan aktif; tiada penulisan; No. KP tidak pernah dibaca).
 - `data/papers.json`: tajuk kertas KT dan KK daripada jadual pembahagian WIM A014.
 - `tests/helpers.js`: pembantu ujian backend (Google palsu).
 - `tests/login.test.js`: ujian mock untuk logik log masuk (`node tests/login.test.js`).
 - `tests/users.test.js`: ujian mock untuk urus pengguna dan ikatan sesi (`node tests/users.test.js`).
+- `tests/catalog.test.js`: ujian mock untuk `catalog.get` dan `grid.get` (`node tests/catalog.test.js`).
 - `tests/security.test.js`: ujian keselamatan statik (`node tests/security.test.js`).
 
 Jalankan semua ujian: `for f in tests/*.test.js; do node $f || break; done`
@@ -29,6 +31,8 @@ Jika kandungan mana-mana `<script>` inline diubah walau satu aksara, hash tidak 
 1. Jalankan `node tests/security.test.js`. Ujian akan memaparkan hash yang dijangka.
 2. Kemas kini nilai `sha256-...` dalam meta CSP halaman itu.
 3. Uji semula sebelum terbit.
+
+`dashboard.html` kini hanya ada satu skrip inline (latar WebGL). Logik papan markah berada dalam `assets/dashboard.js` (`script-src 'self'`), jadi mengubah logik tidak menukar hash.
 
 `pengguna.html` tiada skrip inline (`script-src 'self'`), jadi tiada hash untuk dikemas kini. Jangan tambah skrip inline atau atribut `style=` pada halaman itu.
 
