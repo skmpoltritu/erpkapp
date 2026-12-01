@@ -3,8 +3,10 @@
  *
  * Skop versi ini: SAHKAN Google ID token -> semak USERS (mesti ACTIVE) -> keluarkan sesi,
  * serta urus pengguna (users.list / users.create / users.update) untuk SUPERADMIN sahaja.
- * Data akademik BACA SAHAJA (catalog.get, grid.get): semua peranan aktif nampak semua kelas buat sementara (keputusan Owner 1 Dis 2026, DEC-038).
- * Nombor IC tidak pernah dibaca ke dalam objek dan tidak dihantar ke pelayar. Tiada penulisan markah dan tiada pengiraan markah di sini.
+ * Data akademik: catalog.get dan grid.get BACA SAHAJA; semua peranan aktif nampak semua kelas buat sementara (keputusan Owner 1 Dis 2026, DEC-038).
+ * Penulisan markah item: marks.set sahaja (PROVISIONAL, branch dev/marks-entry). TERTUTUP secara lalai: hanya kelas yang disenaraikan dalam
+ * Script property MARKS_WRITE_CLASSES boleh ditulis. Tiada pengiraan markah (KA/PA/Akhir) dan tiada penulisan KA/PA di sini.
+ * Nombor IC tidak pernah dibaca ke dalam objek dan tidak dihantar ke pelayar.
  * Tiada kata laluan disimpan.
  * user_id TIDAK PERNAH dinomborkan semula atau digunakan semula; sesi diikat pada google_subject_id.
  * Log masuk gagal berulang bagi identiti Google yang sama dihadkan (LOGIN_FAIL_MAX dalam LOGIN_FAIL_WINDOW_SEC).
@@ -34,7 +36,14 @@ var ERPK = {
   USERS_HEADER: ['user_id', 'google_subject_id', 'email', 'display_name', 'role_code',
                  'status', 'created_by', 'created_at', 'updated_by', 'updated_at'],
   AUDIT_HEADER: ['audit_id', 'actor_user_id', 'actor_email', 'action', 'entity_type',
-                 'entity_id', 'old_value', 'new_value', 'reason', 'request_id', 'created_at']
+                 'entity_id', 'old_value', 'new_value', 'reason', 'request_id', 'created_at'],
+  MARKS_GATE_PROP: 'MARKS_WRITE_CLASSES', // senarai class_id (dipisah koma/ruang) yang BOLEH ditulis; kosong/tiada = semua tertutup
+  MARK_BATCH_MAX: 40,                      // had perubahan bagi satu permintaan marks.set
+  MARK_DECIMALS: 2,                        // markah berangka: paling banyak 2 tempat perpuluhan (belum disahkan penyelaras)
+  MARK_SOURCE: 'WEB',
+  MARK_REQUIRED: ['mark_attempt_id', 'enrolment_id', 'assessment_definition_id', 'attempt_no', 'numeric_score', 'status_value',
+                  'active_for_calculation', 'entry_status', 'entered_by', 'entered_at', 'updated_by', 'updated_at', 'source', 'notes'],
+  STATUS_VALUES: ['BELUM_DINILAI', 'TELAH_DINILAI']
 };
 
 /* ───────────── Titik masuk ───────────── */
@@ -56,6 +65,7 @@ function doPost(e) {
       case 'users.update': out = handleUsersUpdate_(req); break;
       case 'catalog.get':  out = handleCatalogGet_(req);  break;
       case 'grid.get':     out = handleGridGet_(req);     break;
+      case 'marks.set':    out = handleMarksSet_(req);    break;
       default:       out = fail_('BAD_REQUEST');
     }
   } catch (err) {
@@ -468,7 +478,8 @@ function handleCatalogGet_(req) {
 }
 
 function handleGridGet_(req) {
-  if (!getSession_(req.sessionToken)) return fail_('SESSION_INVALID');
+  var user = getSession_(req.sessionToken);
+  if (!user) return fail_('SESSION_INVALID');
   if (typeof req.classId !== 'string' || !CLASS_ID_RE.test(req.classId)) return fail_('BAD_REQUEST', 'classId');
   if (typeof req.unitCode !== 'string' || !UNIT_CODE_RE.test(req.unitCode)) return fail_('BAD_REQUEST', 'unitCode');
 
@@ -536,7 +547,8 @@ function handleGridGet_(req) {
     cls: { classId: str_(cls.class_id), code: str_(cls.class_code), name: str_(cls.class_name),
            intake: str_(cls.intake_code), year: str_(cls.academic_year), status: str_(cls.status) },
     unit: { unitId: unitId, group: str_(unit.academic_group), code: str_(unit.unit_code), name: str_(unit.unit_name) },
-    items: items, students: students, marks: marks, rpk: rpk, updatedAt: updatedAt
+    items: items, students: students, marks: marks, rpk: rpk, updatedAt: updatedAt,
+    edit: (function () { var why = marksEditState_(user, cls, req.unitCode); return { on: why === '', why: why }; })()
   };
 }
 
@@ -556,6 +568,248 @@ function markCell_(m, item) {
     if (rawStatus !== 'BELUM_DINILAI' && rawStatus !== 'TELAH_DINILAI') cell.bad = true;
   }
   return cell;
+}
+
+/* ───────────── Penulisan markah item: marks.set (PROVISIONAL, belum disahkan penyelaras) ─────────────
+ * Hanya markah item (NUMERIC 0..max, 2 tp; STATUS = BELUM_DINILAI/TELAH_DINILAI). TIADA pengiraan, TIADA KA/PA/Akhir.
+ * Pintu: Script property MARKS_WRITE_CLASSES (class_id dipisah koma). Kosong/tiada = semua tertutup. Kelas bukan ACTIVE ditolak.
+ * Sel sedia ada dikemas kini di tempat (pembetulan, diaudit). Sel baharu = attempt 1. Percubaan ke-2 BUKAN di sini.
+ * Konflik: klien hantar nilai asas (base) yang dia nampak; jika sel sudah berubah, baris itu ditolak (CONFLICT) dan tidak ditimpa.
+ * Semua dalam satu kunci skrip; setiap perubahan diaudit (entity MARK); jika audit gagal, semua perubahan permintaan ini digulung balik. */
+
+var ENR_ID_RE = /^ENR-\d{6}$/;
+var ASD_ID_RE = /^ASD-\d{6}$/;
+
+function marksGateOpen_(classId) {
+  var raw = str_(PropertiesService.getScriptProperties().getProperty(ERPK.MARKS_GATE_PROP));
+  return raw !== '' && raw.split(/[\s,;]+/).indexOf(classId) >= 0;
+}
+
+/** Sementara semua peranan aktif boleh (selari dengan bacaan, DEC-038). Disempitkan oleh tugasan cikgu (DEC-037) kelak. */
+function canEnterMarks_(user, classId, unitCode) {
+  return ERPK.ROLES.indexOf(str_(user.role_code)) >= 0;
+}
+
+/** '' = boleh tulis; selain itu kod sebab. Kelas = baris CLASSES. */
+function marksEditState_(user, cls, unitCode) {
+  var classId = str_(cls.class_id);
+  if (!marksGateOpen_(classId)) return 'WRITE_DISABLED';
+  if (str_(cls.status) !== 'ACTIVE') return 'CLASS_CLOSED';
+  if (!canEnterMarks_(user, classId, unitCode)) return 'FORBIDDEN';
+  return '';
+}
+
+function marksTable_() {
+  var sh = openData_().getSheetByName('MARK_ATTEMPTS');
+  if (!sh) throw new Error('Tab MARK_ATTEMPTS tiada');
+  var values = sh.getDataRange().getValues();
+  var header = (values[0] || []).map(String);
+  ERPK.MARK_REQUIRED.forEach(function (c) {
+    if (header.indexOf(c) < 0) throw new Error('Lajur ' + c + ' tiada dalam MARK_ATTEMPTS'); // gagal-tutup
+  });
+  var rows = [];
+  for (var r = 1; r < values.length; r++) {
+    var o = { _row: r + 1 };
+    ERPK.MARK_REQUIRED.forEach(function (c) { o[c] = values[r][header.indexOf(c)]; });
+    if (str_(o.mark_attempt_id) !== '') rows.push(o);
+  }
+  return { sheet: sh, header: header, rows: rows };
+}
+
+/** Nilai klien -> {ok, s, k} ternormal, atau {ok:false}. v = null (kosongkan) | nombor | teks status. Fungsi tulen. */
+function normalizeMarkValue_(item, v) {
+  if (item.valueType === 'NUMERIC') {
+    if (v === null) return { ok: true, s: null, k: '' };
+    if (typeof v !== 'number' || !isFinite(v) || v < 0) return { ok: false };
+    if (!(item.max > 0) || v > item.max) return { ok: false };
+    var scaled = v * Math.pow(10, ERPK.MARK_DECIMALS);
+    if (Math.abs(scaled - Math.round(scaled)) > 1e-7) return { ok: false };
+    return { ok: true, s: Math.round(scaled) / Math.pow(10, ERPK.MARK_DECIMALS), k: '' };
+  }
+  if (item.valueType === 'STATUS') {
+    if (v === null) return { ok: true, s: null, k: '' };
+    if (typeof v !== 'string' || ERPK.STATUS_VALUES.indexOf(v) < 0) return { ok: false };
+    return { ok: true, s: null, k: v };
+  }
+  return { ok: false };
+}
+
+function sameCell_(a, b) { return a.s === b.s && a.k === b.k; }
+function fmtMark_(c) { return c.k !== '' ? c.k : (c.s === null ? '' : String(c.s)); }
+function cellOfRow_(row) {
+  var rs = str_(row.numeric_score);
+  var x = rs === '' ? null : Number(rs);
+  return { s: x !== null && isFinite(x) ? x : null, k: str_(row.status_value) };
+}
+
+/** Keputusan satu perubahan. Fungsi tulen: {r:'REJECTED',code} | {r:'CONFLICT'} | {r:'NOOP'} | {r:'APPLY',kind,to}.
+ *  enrol = baris ENROLMENTS kelas ini (atau undefined); locked = RPK terkunci; cur = {s,k,row} sel aktif atau null; hasRows = ada baris walau tidak aktif. */
+function evaluateMarkChange_(ch, item, enrol, locked, cur, hasRows) {
+  if (!enrol) return { r: 'REJECTED', code: 'NOT_IN_CLASS' };
+  if (str_(enrol.enrolment_status) !== 'ACTIVE') return { r: 'REJECTED', code: 'ENROLMENT_INACTIVE' };
+  if (locked) return { r: 'REJECTED', code: 'LOCKED' };
+  if (!item) return { r: 'REJECTED', code: 'BAD_ITEM' };
+  var to = normalizeMarkValue_(item, ch.v);
+  if (!to.ok) return { r: 'REJECTED', code: 'BAD_VALUE' };
+  if (hasRows && !cur) return { r: 'REJECTED', code: 'NO_ACTIVE_ATTEMPT' }; // data pelik: jangan teka
+  var now = cur ? { s: cur.s, k: cur.k } : { s: null, k: '' };
+  if (sameCell_(to, now)) return { r: 'NOOP' };            // sudah bernilai itu: ulang-hantar selamat (idempoten), walaupun nilai asas klien lapuk
+  if (!sameCell_(ch.base, now)) return { r: 'CONFLICT' };
+  if (!cur) return { r: 'APPLY', kind: 'CREATE', to: to };
+  return { r: 'APPLY', kind: (to.s === null && to.k === '') ? 'CLEAR' : 'UPDATE', to: to };
+}
+
+/** Bentuk permintaan. Mengembalikan senarai perubahan bersih atau null jika salah bentuk (klien rosak, bukan ralat pengguna). */
+function parseMarkChanges_(arr) {
+  if (!Array.isArray(arr) || arr.length < 1 || arr.length > ERPK.MARK_BATCH_MAX) return null;
+  var seen = {}, out = [];
+  for (var i = 0; i < arr.length; i++) {
+    var c = arr[i];
+    if (!c || typeof c !== 'object' || typeof c.e !== 'string' || !ENR_ID_RE.test(c.e) ||
+        typeof c.d !== 'string' || !ASD_ID_RE.test(c.d)) return null;
+    var v = c.v;
+    if (!(v === null || (typeof v === 'number' && isFinite(v)) || (typeof v === 'string' && v.length <= 40))) return null;
+    var b = c.b;
+    if (!b || typeof b !== 'object' || !(b.s === null || (typeof b.s === 'number' && isFinite(b.s))) ||
+        typeof b.k !== 'string' || b.k.length > 40) return null;
+    var key = c.e + '|' + c.d;
+    if (seen[key]) return null;
+    seen[key] = true;
+    out.push({ e: c.e, d: c.d, v: v, base: { s: b.s, k: b.k } });
+  }
+  return out;
+}
+
+function handleMarksSet_(req) {
+  var user = getSession_(req.sessionToken);
+  if (!user) return fail_('SESSION_INVALID');
+  if (typeof req.classId !== 'string' || !CLASS_ID_RE.test(req.classId)) return fail_('BAD_REQUEST', 'classId');
+  if (typeof req.unitCode !== 'string' || !UNIT_CODE_RE.test(req.unitCode)) return fail_('BAD_REQUEST', 'unitCode');
+  var changes = parseMarkChanges_(req.changes);
+  if (!changes) return fail_('BAD_REQUEST', 'changes');
+  if (!marksGateOpen_(req.classId)) return fail_('WRITE_DISABLED');
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  var undo = [], audited = [];
+  try {
+    var cls = readTable_('CLASSES').filter(function (c) { return str_(c.class_id) === req.classId; })[0];
+    if (!cls) return fail_('NOT_FOUND', 'classId');
+    var why = marksEditState_(user, cls, req.unitCode);
+    if (why) return fail_(why);
+    var unit = readTable_('ACADEMIC_UNITS').filter(function (u) {
+      return str_(u.unit_code) === req.unitCode && str_(u.status) === 'ACTIVE';
+    })[0];
+    if (!unit) return fail_('NOT_FOUND', 'unitCode');
+    var unitId = str_(unit.academic_unit_id);
+
+    var itemById = {};
+    readTable_('ASSESSMENT_DEFINITIONS').forEach(function (d) {
+      if (str_(d.academic_unit_id) === unitId && str_(d.status) === 'ACTIVE') {
+        itemById[str_(d.assessment_definition_id)] = { valueType: str_(d.value_type), max: num_(d.max_score) };
+      }
+    });
+    var enrById = {};
+    readTable_('ENROLMENTS').forEach(function (e) { if (str_(e.class_id) === req.classId) enrById[str_(e.enrolment_id)] = e; });
+    var lockedById = {};
+    readTable_('RPK_STATUS').forEach(function (r) {
+      lockedById[str_(r.enrolment_id)] = isTrue_(r.locked) || str_(r.rpk_status) === 'FINAL';
+    });
+
+    var t = marksTable_();
+    var col = function (name) { return t.header.indexOf(name) + 1; };
+    var byKey = {}, maxId = 0;
+    t.rows.forEach(function (m) {
+      var idn = /^MAT-(\d{6})$/.exec(str_(m.mark_attempt_id));
+      if (idn) maxId = Math.max(maxId, Number(idn[1]));
+      var key = str_(m.enrolment_id) + '|' + str_(m.assessment_definition_id);
+      var g = byKey[key] = byKey[key] || { total: 0, best: null };
+      g.total++;
+      if (isTrue_(m.active_for_calculation) && (!g.best || num_(m.attempt_no) > num_(g.best.attempt_no))) g.best = m;
+    });
+
+    var results = [], plan = [];
+    changes.forEach(function (ch, i) {
+      var key = ch.e + '|' + ch.d;
+      var g = byKey[key];
+      var cur = g && g.best ? { s: cellOfRow_(g.best).s, k: cellOfRow_(g.best).k } : null;
+      var ev = evaluateMarkChange_(ch, itemById[ch.d], enrById[ch.e], lockedById[ch.e] === true, cur, !!g);
+      var res = { i: i, r: ev.r };
+      if (ev.code) res.code = ev.code;
+      if (ev.r === 'CONFLICT' || ev.r === 'NOOP') res.cell = { s: cur ? cur.s : null, k: cur ? cur.k : '', n: g && g.best ? num_(g.best.attempt_no) : 0, t: g ? g.total : 0 };
+      if (ev.r === 'APPLY') plan.push({ i: i, ch: ch, ev: ev, g: g });
+      results.push(res);
+    });
+
+    var at = isoNow_();
+    audited = [];
+    var reasonOf = function (ch) { return ch.e + ' ' + ch.d + ' ' + req.classId + ' ' + req.unitCode; };
+    plan.forEach(function (p) {
+      var ch = p.ch, to = p.ev.to, kind = p.ev.kind, id, old, action;
+      if (kind === 'CREATE') {
+        maxId++;
+        id = 'MAT-' + ('000000' + maxId).slice(-6);
+        var row = t.header.map(function () { return ''; });
+        var put = function (name, v) { row[t.header.indexOf(name)] = v; };
+        put('mark_attempt_id', id); put('enrolment_id', p.ch.e); put('assessment_definition_id', p.ch.d); put('attempt_no', 1);
+        put('numeric_score', to.s === null ? '' : to.s); put('status_value', to.k); put('active_for_calculation', true);
+        put('entry_status', 'SAVED'); put('entered_by', str_(user.user_id)); put('entered_at', at);
+        put('updated_by', str_(user.user_id)); put('updated_at', at); put('source', ERPK.MARK_SOURCE); put('notes', '');
+        t.sheet.appendRow(row);
+        undo.push({ kind: 'CREATE', id: id });
+        old = { s: null, k: '' }; action = 'MARK_CREATED';
+      } else {
+        var m = p.g.best;
+        id = str_(m.mark_attempt_id);
+        old = cellOfRow_(m);
+        var prev = { row: m._row, score: m.numeric_score, status: m.status_value, by: m.updated_by, at: m.updated_at };
+        t.sheet.getRange(m._row, col('numeric_score')).setValue(to.s === null ? '' : to.s);
+        t.sheet.getRange(m._row, col('status_value')).setValue(to.k);
+        t.sheet.getRange(m._row, col('updated_by')).setValue(str_(user.user_id));
+        t.sheet.getRange(m._row, col('updated_at')).setValue(at);
+        undo.push({ kind: 'UPDATE', prev: prev });
+        action = kind === 'CLEAR' ? 'MARK_CLEARED' : 'MARK_UPDATED';
+      }
+      auditChange_(user, action, id, fmtMark_(old), fmtMark_(to), reasonOf(ch), 'MARK');
+      var n = kind === 'CREATE' ? 1 : num_(p.g.best.attempt_no), tot = kind === 'CREATE' ? 1 : p.g.total;
+      results[p.i].r = 'OK';
+      results[p.i].cell = { s: to.s, k: to.k, n: n, t: tot };
+      audited.push(id);
+    });
+    return { ok: true, results: results, at: at };
+  } catch (err) {
+    rollbackMarks_(undo);                       // gulung balik: tiada perubahan tanpa jejak audit
+    if (audited.length) {                       // baris audit yang sudah ditulis menerangkan perubahan yang kini dibatalkan: tandakan (usaha terbaik)
+      try {
+        auditChange_(user, 'MARK_ROLLBACK', audited.join(' ').slice(0, 200), '', '', 'Perubahan digulung balik kerana ralat ' + req.classId + ' ' + req.unitCode, 'MARK');
+      } catch (e2) { console.error('MARK_ROLLBACK audit gagal: ' + (e2 && e2.message)); }
+    }
+    throw err;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function rollbackMarks_(undo) {
+  if (!undo.length) return;
+  try {
+    var t = marksTable_();
+    var col = function (name) { return t.header.indexOf(name) + 1; };
+    for (var i = undo.length - 1; i >= 0; i--) {
+      var u = undo[i];
+      if (u.kind === 'CREATE') {
+        var again = t.rows.filter(function (m) { return str_(m.mark_attempt_id) === u.id; })[0];
+        if (again) t.sheet.deleteRow(again._row);
+      } else {
+        t.sheet.getRange(u.prev.row, col('numeric_score')).setValue(u.prev.score);
+        t.sheet.getRange(u.prev.row, col('status_value')).setValue(u.prev.status);
+        t.sheet.getRange(u.prev.row, col('updated_by')).setValue(u.prev.by);
+        t.sheet.getRange(u.prev.row, col('updated_at')).setValue(u.prev.at);
+      }
+    }
+  } catch (e) {
+    console.error('rollbackMarks_: ' + (e && e.message));
+  }
 }
 
 function readTable_(name) {
@@ -683,7 +937,7 @@ function audit_(user, action, oldValue, reason) {
 }
 
 /** Tulis satu baris AUDIT_LOG. entityId = pengguna yang terkesan (boleh berbeza daripada pelaku). */
-function auditChange_(actor, action, entityId, oldValue, newValue, reason) {
+function auditChange_(actor, action, entityId, oldValue, newValue, reason, entityType) {
   var sh = openData_().getSheetByName('AUDIT_LOG');
   if (!sh) throw new Error('Tab AUDIT_LOG tiada');
   var header = sh.getRange(1, 1, 1, ERPK.AUDIT_HEADER.length).getValues()[0].map(String);
@@ -691,7 +945,7 @@ function auditChange_(actor, action, entityId, oldValue, newValue, reason) {
   var now = isoNow_();
   sh.appendRow([
     'AUD-' + Utilities.formatDate(new Date(), ERPK.TZ, 'yyyyMMddHHmmss') + '-' + Utilities.getUuid().slice(0, 8),
-    str_(actor.user_id), str_(actor.email), action, 'USER', str_(entityId),
+    str_(actor.user_id), str_(actor.email), action, entityType || 'USER', str_(entityId),
     safeCell_(oldValue), safeCell_(newValue), safeCell_(reason), Utilities.getUuid(), now
   ]);
 }
