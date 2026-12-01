@@ -182,6 +182,20 @@
   .audit-item .a { font-family: "IBM Plex Mono", ui-monospace, monospace; font-weight: 500; color: var(--yellow); }
   .audit-item .t { font-size: 13px; line-height: 1.45; }
   footer { text-align: center; font-size: 12px; color: var(--faint); padding: 8px 14px 22px; }
+
+  /* ───── Maklum balas simpan ───── */
+  .toast { position: fixed; left: 50%; bottom: 26px; z-index: 50; display: flex; align-items: center; gap: 12px; max-width: min(560px, calc(100vw - 28px)); padding: 13px 20px 13px 14px; border-radius: 16px; font-size: 14px; line-height: 1.45; color: #fff; background: rgba(20,25,74,.96); border: 1px solid rgba(255,255,255,.25); box-shadow: 0 14px 40px rgba(0,0,0,.5); transform: translate(-50%, 24px); opacity: 0; transition: transform .38s cubic-bezier(.2,.9,.3,1.25), opacity .25s; }
+  .toast.show { transform: translate(-50%, 0); opacity: 1; }
+  .toast .ti { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; font-weight: 800; font-size: 16px; }
+  .toast.ok { border-color: rgba(120,230,160,.6); } .toast.ok .ti { background: #2FBF71; color: #04210f; animation: pop .5s cubic-bezier(.2,.9,.3,1.6) .1s both; }
+  .toast.err { border-color: rgba(255,90,105,.7); } .toast.err .ti { background: #E0081D; color: #fff; }
+  @keyframes pop { from { transform: scale(0); } 60% { transform: scale(1.25); } to { transform: scale(1); } }
+  .chip.go.busy { position: relative; padding-left: 38px; cursor: progress; background-image: linear-gradient(110deg, transparent 30%, rgba(255,255,255,.55) 50%, transparent 70%); background-size: 220% 100%; animation: sheen 1.1s linear infinite; }
+  .chip.go.busy::before { content: ""; position: absolute; left: 14px; top: 50%; width: 14px; height: 14px; margin-top: -7px; border-radius: 50%; border: 2px solid rgba(20,25,74,.3); border-top-color: #14194A; animation: spin .7s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes sheen { from { background-position: 120% 0; } to { background-position: -120% 0; } }
+  .num-in.saved, .kk-btn.saved { animation: savedflash 1.6s ease-out; }
+  @keyframes savedflash { 0% { background: rgba(47,191,113,.75); border-color: #6FE3A0; box-shadow: 0 0 0 0 rgba(47,191,113,.7); transform: scale(1.12); } 35% { box-shadow: 0 0 0 9px rgba(47,191,113,0); transform: scale(1); } 100% { } }
   [hidden] { display: none !important; }
   body.still *, body.still *::before { animation: none !important; }
   @media (max-width: 640px) { .topbar { padding: 10px 14px; } .wrap { padding: 14px 12px 32px; } .clock { display: none; } .sellabel { width: 100%; } .brand p { font-size: 12px; } }
@@ -227,6 +241,7 @@
     <div class="notice" id="modeNote">Memuatkan…</div>
     <div class="notice" id="archNote" hidden></div>
     <div class="notice" id="msg" role="status" hidden></div>
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
     <section class="panel glass" aria-label="Pilihan kelas dan unit">
       <div class="selrow"><div class="sellabel">Kelas</div><span id="clsChips" class="selrow"></span></div>
