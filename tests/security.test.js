@@ -120,7 +120,7 @@ check('guard.js: sessionStorage sahaja (bukan localStorage/cookie)', !/localStor
   check('pengguna.css: tiada @import / url() luaran / expression()', !/@import|url\(\s*["']?https?:|expression\s*\(/i.test(css));
 }
 
-/* dashboard.html + dashboard.js (paparan sebenar BACA SAHAJA) */
+/* dashboard.html + dashboard.js (paparan + key in markah item; penulisan hanya marks.set dan hanya jika server membuka pintu) */
 {
   const h = pages['dashboard.html'], js = read('assets/dashboard.js');
   const csp = parseCsp(h.match(/Content-Security-Policy" content="([^"]*)"/)[1]);
@@ -129,12 +129,17 @@ check('guard.js: sessionStorage sahaja (bukan localStorage/cookie)', !/localStor
     inl.length === 1 && JSON.stringify(csp['script-src']) === JSON.stringify(["'self'", "'" + sha(inl[0]) + "'"]), JSON.stringify(csp['script-src']));
   const ext = [...h.matchAll(/<script\s+src="([^"]*)"/g)].map(m => m[1]);
   check('dashboard.html: skrip luaran hanya assets/guard.js kemudian assets/dashboard.js (urutan tetap)', JSON.stringify(ext) === JSON.stringify(['assets/guard.js', 'assets/dashboard.js']), JSON.stringify(ext));
-  check('dashboard.html: tiada baki pratonton/demo (PRATONTON, data rekaan, roleSeg, Cikgu A, simulasi, butang simpan)', !/Pratonton|PRATONTON|rekaan|roleSeg|Cikgu A|Guru A|simulasi|saveBtn|Simpan perubahan/i.test(h.replace(/<script>[\s\S]*?<\/script>/g, '') + js));
-  check('dashboard.html: tiada <form>, <input>, <textarea> (baca sahaja)', !/<form[\s>]|<input[\s>]|<textarea[\s>]/i.test(h));
+  check('dashboard.html: tiada baki pratonton/demo (PRATONTON, data rekaan, roleSeg, Cikgu A, simulasi, saveBtn lama)', !/Pratonton|PRATONTON|rekaan|roleSeg|Cikgu A|Guru A|simulasi|saveBtn/i.test(h.replace(/<script>[\s\S]*?<\/script>/g, '') + js));
+  check('dashboard.html: tiada <form>, <input>, <textarea> statik (input sel dicipta oleh skrip melalui DOM, bukan HTML)', !/<form[\s>]|<input[\s>]|<textarea[\s>]/i.test(h));
   check('dashboard.js: tiada sink berbahaya (innerHTML/eval/document.write)', !/\.innerHTML|\.outerHTML|insertAdjacentHTML|document\.write|\beval\s*\(|new Function\s*\(/.test(js));
   check('dashboard.js: tiada fetch/XHR/beacon sendiri; semua panggilan melalui ERPK_SESSION.callApi', !/\bfetch\s*\(|XMLHttpRequest|sendBeacon|WebSocket|EventSource/.test(js) && /\.callApi\(/.test(js));
   const acts = [...js.matchAll(/action:\s*'([^']+)'/g)].map(m => m[1]).sort();
-  check('dashboard.js: hanya aksi baca sahaja catalog.get dan grid.get (tiada aksi tulis)', JSON.stringify(acts) === JSON.stringify(['catalog.get', 'grid.get']), JSON.stringify(acts));
+  check('dashboard.js: hanya tiga aksi: catalog.get, grid.get dan marks.set (tiada aksi pengguna/lain)', JSON.stringify(acts) === JSON.stringify(['catalog.get', 'grid.get', 'marks.set']), JSON.stringify(acts));
+  check('dashboard.js: kemasukan markah hanya dibuka apabila server memulangkan edit.on === true; tiada pintu sebelah klien', /function editOn\(\) \{ return !!\(S\.grid && S\.grid\.edit && S\.grid\.edit\.on === true\); \}/.test(js) && (js.match(/editOn\(\)/g) || []).length >= 4);
+  check('dashboard.js: muatan marks.set hanya e, d, v, b (+ classId, unitCode); IC/nama/sesi tidak dihantar', /changes: chunk\.map\(function \(d\) \{ return \{ e: d\.e, d: d\.d, v: d\.v, b: d\.base \}; \}\)/.test(js));
+  check('dashboard.js: kelas butang KK daripada peta tetap KK_CLASS (bukan data); teks daripada KK_TEXT', /KK_CLASS\[kc\]/.test(js) && /KK_TEXT\[kc\]/.test(js) && /var kc = has\(KK_CLASS, cur\) \? cur : ''/.test(js));
+  check('dashboard.js: tiada tulis tanpa pengesahan: simpan dilumpuhkan jika ada sel tidak sah; had kelompok 40 sama dengan server', /good === 0 \|\| bad > 0/.test(js) && /MAX_BATCH = 40/.test(js));
+  check('dashboard.js: amaran jika tinggalkan perubahan belum disimpan (beforeunload + sahkan tukar kelas/unit)', /beforeunload/.test(js) && /function leaveOk\(\)/.test(js) && (js.match(/leaveOk\(\)/g) || []).length >= 4);
   check('dashboard.js: No. KP tidak dirujuk', !/ic_number|icNumber|\bic\b\s*[:=]|no\.?\s*kp/i.test(js.replace(/\/\*[\s\S]*?\*\//, '')));
   check('dashboard.js: tiada sessionStorage/cookie/console/location (token tidak bocor); localStorage hanya kunci erpk_anim',
     !/sessionStorage|document\.cookie|console\.|location\./.test(js) && (js.match(/localStorage\.\w+\(\s*'([^']*)'/g) || []).every(x => /'erpk_anim'/.test(x)));
