@@ -49,7 +49,7 @@ function freshEnv(userRows, claimsByToken = {}, opts = {}) {
   cache.clock = NOW;
   cache.advance = seconds => { cache.clock += seconds; };
   cache.ttls = new Map(); // TTL yang diminta bagi setiap kunci (untuk ujian had kadar)
-  const locks = { wait: 0, release: 0, held: false };
+  const locks = { wait: 0, tries: 0, acquired: 0, release: 0, held: false, tryTimeouts: [], waitTimeouts: [] };
   const metrics = { opens: 0, flushes: 0 };
   const ctx = {
     console: { log() {}, error() {}, warn() {} },
@@ -68,7 +68,20 @@ function freshEnv(userRows, claimsByToken = {}, opts = {}) {
       },
       remove: k => { cache.delete(k); cache.expires.delete(k); }
     }) },
-    LockService: { getScriptLock: () => ({ waitLock() { locks.wait++; if (locks.onWait) locks.onWait(); locks.held = true; }, releaseLock() { locks.release++; locks.held = false; } }) },
+    LockService: { getScriptLock: () => ({
+      waitLock(ms) {
+        locks.wait++; locks.waitTimeouts.push(ms);
+        if (locks.onWait) locks.onWait();
+        locks.acquired++; locks.held = true;
+      },
+      tryLock(ms) {
+        locks.tries++; locks.tryTimeouts.push(ms);
+        if (locks.onTry) locks.onTry();
+        if (locks.tryResult === false) return false;
+        locks.acquired++; locks.held = true; return true;
+      },
+      releaseLock() { locks.release++; locks.held = false; }
+    }) },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => (opts.props && Object.prototype.hasOwnProperty.call(opts.props, k) ? opts.props[k] : 'TEST_ID') }) },
     SpreadsheetApp: { openById: () => { metrics.opens++; return { getSheetByName: n => sheets[n] || null }; }, flush: () => { metrics.flushes++; } },
     UrlFetchApp: { fetch: url => {

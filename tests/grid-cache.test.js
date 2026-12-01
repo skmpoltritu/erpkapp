@@ -69,10 +69,10 @@ t('12 pelajar x 23 item: kontrak API, attempt 2 dan sifar kekal sama pada cache 
   eq(Object.keys(warm).sort(), ['cls', 'edit', 'items', 'marks', 'ok', 'rpk', 'students', 'unit', 'updatedAt']);
 });
 t('Cache hit hanya membaca USERS, CLASSES dan ACADEMIC_UNITS; fail dibuka dua kali, tiada kunci tambahan', () => {
-  const e = world(); eq(e.grid().ok, true); e.resetReads(); const waits = e.locks.wait;
+  const e = world(); eq(e.grid().ok, true); e.resetReads(); const attempts = e.locks.tries;
   eq(e.grid().ok, true); const s = e.stats();
   eq(s.opens, 2); eq(Object.entries(s.reads).filter(([, n]) => n).map(([n]) => n).sort(), ['ACADEMIC_UNITS', 'CLASSES', 'USERS']);
-  eq(s.reads.USERS, 1); eq(e.locks.wait, waits);
+  eq(s.reads.USERS, 1); eq(e.locks.tries, attempts);
 });
 t('Bilangan bacaan cold tidak meningkat mengikut bilangan pelajar (1, 12, 120)', () => {
   const calls = [1, 12, 120].map(n => { const e = world(n); eq(e.grid().students.length, n); return e.stats(); });
@@ -120,8 +120,8 @@ t('Kelas diarkib atau unit dinyahaktif ketika warm: kawalan segar berkuat kuasa'
   e.sheets.ACADEMIC_UNITS.data[1][5] = 'INACTIVE'; eq(e.grid().code, 'NOT_FOUND');
 });
 t('Nilai IC tidak dibaca langsung, termasuk jika susunan lajur STUDENTS berubah', () => {
-  for (const reorder of [false, true]) {
-    const e = world(), s = e.sheets.STUDENTS;
+  for (const reorder of [false, true]) for (const busy of [false, true]) {
+    const e = world(), s = e.sheets.STUDENTS; e.locks.tryResult = !busy;
     if (reorder) s.data.forEach(r => { r.unshift(r.pop()); }); // status di hadapan, IC di hujung
     const ic = s.data[0].indexOf('ic_number');
     s.data.slice(1).forEach(r => Object.defineProperty(r, ic, { get() { throw new Error('IC_READ'); } }));
@@ -132,7 +132,7 @@ t('Nilai IC tidak dibaca langsung, termasuk jika susunan lajur STUDENTS berubah'
 t('Lajur STUDENTS wajib hilang: gagal sebelum membaca nilai pelajar, tiada cache ralat', () => {
   const e = world(); e.sheets.STUDENTS.data[0][4] = 'status_salah';
   eq(e.grid().code, 'SERVER_ERROR'); eq(e.sheets.STUDENTS.reads.filter(r => r.row > 1).length, 0);
-  eq(e.cache.has(e.key), false); eq(e.locks.wait, e.locks.release);
+  eq(e.cache.has(e.key), false); eq(e.locks.acquired, e.locks.release);
 });
 t('Payload UTF-8 melebihi had: respons masih lengkap, cache dilangkau', () => {
   const e = world(); e.sheets.STUDENTS.data.slice(1).forEach(r => { r[2] = '漢'.repeat(4000); });
@@ -190,7 +190,7 @@ t('Audit gagal: rollback memulihkan nilai dan cache kekal kosong sehingga bacaan
   const e = world(); e.grid(); const before = JSON.stringify(e.sheets.MARK_ATTEMPTS.data);
   e.sheets.AUDIT_LOG.appendRow = () => { throw new Error('AUDIT_FAIL'); };
   eq(e.set().code, 'SERVER_ERROR'); eq(JSON.stringify(e.sheets.MARK_ATTEMPTS.data), before); eq(e.cache.has(e.key), false);
-  eq(e.metrics.flushes, 1); eq(e.score(e.grid()), 60); eq(e.locks.wait, e.locks.release);
+  eq(e.metrics.flushes, 1); eq(e.score(e.grid()), 60); eq(e.locks.acquired, e.locks.release);
 });
 t('Invalidasi cache gagal: SERVER_ERROR sebelum sebarang mutasi atau audit markah', () => {
   const e = world(); e.grid(); const before = JSON.stringify(e.sheets.MARK_ATTEMPTS.data), audits = e.sheets.AUDIT_LOG.data.length;
@@ -199,32 +199,66 @@ t('Invalidasi cache gagal: SERVER_ERROR sebelum sebarang mutasi atau audit marka
     if (k === e.key) throw new Error('CACHE_REMOVE_FAIL'); return remove(k);
   }; return c; };
   eq(e.set().code, 'SERVER_ERROR'); eq(JSON.stringify(e.sheets.MARK_ATTEMPTS.data), before);
-  eq(e.sheets.AUDIT_LOG.data.length, audits); eq(e.metrics.flushes, 0); eq(e.locks.wait, e.locks.release);
+  eq(e.sheets.AUDIT_LOG.data.length, audits); eq(e.metrics.flushes, 0); eq(e.locks.acquired, e.locks.release);
 });
 t('Interleaving simulasi: cache diisi pembaca lain ketika menunggu; tidak baca tab besar semula', () => {
   const e = world(); e.grid(); const raw = e.cache.get(e.key); e.cache.delete(e.key); e.resetReads();
-  e.locks.onWait = () => { delete e.locks.onWait; e.cache.set(e.key, raw); };
-  eq(e.score(e.grid()), 60); eq(e.sheets.MARK_ATTEMPTS.reads.length, 0); eq(e.locks.wait, e.locks.release);
+  e.locks.onTry = () => { delete e.locks.onTry; e.cache.set(e.key, raw); };
+  eq(e.score(e.grid()), 60); eq(e.sheets.MARK_ATTEMPTS.reads.length, 0); eq(e.locks.acquired, e.locks.release);
 });
 t('Interleaving simulasi: writer selesai ketika reader menunggu; cache berisi nilai baharu', () => {
   const e = world();
-  e.locks.onWait = () => { delete e.locks.onWait; eq(e.set().results[0].r, 'OK'); };
-  eq(e.score(e.grid()), 70); eq(e.score(e.grid()), 70); eq(e.locks.wait, e.locks.release);
+  e.locks.onTry = () => { delete e.locks.onTry; eq(e.set().results[0].r, 'OK'); };
+  eq(e.score(e.grid()), 70); eq(e.score(e.grid()), 70); eq(e.locks.acquired, e.locks.release);
 });
 t('Peranan dinyahaktif ketika writer menunggu: semak semula dalam kunci dan tolak', () => {
   const e = world(); e.grid(); const raw = e.cache.get(e.key);
   e.locks.onWait = () => { delete e.locks.onWait; e.sheets.USERS.data[1][5] = 'INACTIVE'; };
   eq(e.set().code, 'SESSION_INVALID'); eq(e.current()[4], 60); eq(e.cache.get(e.key), raw);
 });
-t('Kunci gagal diperoleh: SERVER_ERROR tanpa cache baharu; permintaan seterusnya boleh cuba semula', () => {
-  const e = world(); e.locks.onWait = () => { delete e.locks.onWait; throw new Error('LOCK_TIMEOUT'); };
+t('Perkhidmatan kunci melontar ralat sebenar: SERVER_ERROR, bukan timeout sibuk', () => {
+  const e = world(); e.locks.onTry = () => { delete e.locks.onTry; throw new Error('LOCK_SERVICE_FAIL'); };
   eq(e.grid().code, 'SERVER_ERROR'); eq(e.cache.has(e.key), false); eq(e.grid().ok, true);
 });
 t('Input salah tidak sampai ke cache, dan kegagalan sumber tidak dicache', () => {
   const e = world(); eq(e.grid('../x').code, 'BAD_REQUEST'); eq(e.grid(C1, 'c01').code, 'BAD_REQUEST');
   const h = e.sheets.MARK_ATTEMPTS.data[0]; h[1] = 'enrolment_salah';
-  eq(e.grid().code, 'SERVER_ERROR'); eq(e.cache.has(e.key), false); eq(e.locks.wait, e.locks.release);
+  eq(e.grid().code, 'SERVER_ERROR'); eq(e.cache.has(e.key), false); eq(e.locks.acquired, e.locks.release);
   h[1] = 'enrolment_id'; eq(e.grid().ok, true);
+});
+
+
+t('tryLock sibuk: grid sama kontrak, tunggu 2000 ms diminta, tiada cache put atau release kunci pihak lain', () => {
+  const expected = world().grid(), e = world(); e.locks.tryResult = false; e.locks.held = true;
+  let puts = 0;
+  const original = e.ctx.CacheService.getScriptCache;
+  e.ctx.CacheService.getScriptCache = () => { const c = original(), put = c.put; c.put = (k, ...args) => {
+    if (k.startsWith('GRID_')) puts++; return put(k, ...args);
+  }; return c; };
+  eq(e.grid(), expected); eq(e.locks.tryTimeouts, [2000]); eq(e.locks.waitTimeouts, []);
+  eq(e.cache.has(e.key), false); eq(puts, 0); eq(e.locks.acquired, 0); eq(e.locks.release, 0); eq(e.locks.held, true);
+});
+t('Fallback sibuk berulang membaca sumber semula dan tidak menyimpan snapshot', () => {
+  const e = world(); e.locks.tryResult = false;
+  eq(e.score(e.grid()), 60); e.current()[4] = 79; eq(e.score(e.grid()), 79);
+  eq(e.sheets.MARK_ATTEMPTS.reads.length, 2); eq(e.cache.has(e.key), false);
+  eq(e.locks.tryTimeouts, [2000, 2000]); eq(e.locks.release, 0);
+});
+t('Kunci skrip sibuk oleh kelas lain: semua kelas/unit masih boleh dibaca tanpa mengisi cache', () => {
+  const e = world(); e.locks.tryResult = false;
+  eq(e.grid().students.length, 12); eq(e.grid(C2).students.length, 1); eq(e.grid(C1, 'C02').items.length, 1);
+  eq(Array.from(e.cache.keys()).filter(k => k.startsWith('GRID_')), []);
+  eq(e.locks.tryTimeouts, [2000, 2000, 2000]); eq(e.locks.release, 0);
+});
+t('Fallback bukan jaminan snapshot transaksi: nilai sementara tidak mencemarkan cache selepas rollback simulasi', () => {
+  const e = world(); e.locks.tryResult = false; e.locks.held = true;
+  e.current()[4] = 70; eq(e.score(e.grid()), 70); eq(e.cache.has(e.key), false);
+  e.current()[4] = 60; e.locks.held = false; e.locks.tryResult = true;
+  eq(e.score(e.grid()), 60); eq(e.score(e.grid()), 60); eq(e.locks.acquired, e.locks.release);
+});
+t('Fallback gagal membaca sumber: kekal SERVER_ERROR, tiada cache dan tidak release kunci pihak lain', () => {
+  const e = world(); e.locks.tryResult = false; e.locks.held = true; delete e.sheets.MARK_ATTEMPTS;
+  eq(e.grid().code, 'SERVER_ERROR'); eq(e.cache.has(e.key), false); eq(e.locks.release, 0); eq(e.locks.held, true);
 });
 
 finish();

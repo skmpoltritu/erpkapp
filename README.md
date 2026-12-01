@@ -59,7 +59,9 @@ Dokumentasi dan keputusan projek berada dalam repo `skmpoltritu/erpk` (persendir
 
 Snapshot item, pelajar, markah, status RPK dan masa kemas kini dicache selama 30 saat bagi setiap kelas/unit. Sesi, rekod pengguna/peranan, kelas, unit aktif dan `edit`/pintu tulis disemak segar setiap kali. Cache ini berkongsi data mengikut polisi sementara DEC-038 (semua peranan aktif boleh melihat semua kelas); apabila DEC-037 dibina, skop kebenaran mesti disemak sebelum menggunakan snapshot.
 
-Cache miss mengambil kunci skrip yang sama dengan `marks.set`, menyemak cache sekali lagi, kemudian membaca sumber dan mengisi cache ketika kunci masih dipegang. `marks.set` membatalkan snapshot kelas/unit **sebelum** mutasi pertama dalam kunci itu dan menjalankan `SpreadsheetApp.flush()` sebelum melepaskan kunci, termasuk selepas gulung balik. Dengan susunan ini, pembaca yang menunggu tidak mengisi semula snapshot sebelum simpan. NOOP/CONFLICT/REJECTED tanpa mutasi tidak membuang cache. Jika invalidasi gagal, simpan ditolak sebelum sebarang mutasi; cache get/put yang gagal pula beralih kepada bacaan segar. Payload melebihi 95,000 bait UTF-8 dilangkau daripada cache.
+Cache miss mencuba kunci skrip yang sama dengan `marks.set` melalui `tryLock(2000)`. Jika berjaya, cache disemak sekali lagi, kemudian sumber dibaca dan cache diisi ketika kunci masih dipegang. Jika kunci masih sibuk selepas percubaan itu, grid dibina terus daripada sumber tanpa sebarang `cache.put` atau `releaseLock`; ini mengelakkan `SERVER_ERROR` akibat tamat masa menunggu kunci bacaan. Had 2 saat ialah masa menunggu kunci sahaja, bukan jumlah masa memuat grid. `marks.set` membatalkan snapshot kelas/unit **sebelum** mutasi pertama dalam kunci itu dan menjalankan `SpreadsheetApp.flush()` sebelum melepaskan kunci, termasuk selepas gulung balik. Hanya laluan yang mendapat kunci dibenarkan mengisi cache, jadi laluan fallback tidak boleh mengisi semula snapshot lapuk selepas simpan. NOOP/CONFLICT/REJECTED tanpa mutasi tidak membuang cache. Jika invalidasi gagal, simpan ditolak sebelum sebarang mutasi; cache get/put yang gagal pula beralih kepada bacaan segar. Payload melebihi 95,000 bait UTF-8 dilangkau daripada cache.
+
+Fallback tanpa kunci ialah bacaan terbaik pada waktu itu, seperti laluan baca asal: ia boleh bertindih dengan writer dan memaparkan perubahan sementara, termasuk perubahan yang kemudian digulung balik. Ia tidak menjamin snapshot transaksi yang konsisten. Bacaan ini tidak dicache; permintaan berikutnya membaca semula sumber.
 
 Perubahan sumber di luar `marks.set` (termasuk status RPK, enrolmen dan definisi item) boleh mengambil sehingga 30 saat untuk terlihat. Penulisan sentiasa menyemak data dan kunci RPK segar, dan tidak mempercayai snapshot. Tiada tindakan pengurusan RPK/batch baharu dibina dalam perubahan ini.
 
@@ -74,7 +76,7 @@ Cache miss menambah dua bacaan untuk mengelakkan nilai IC daripada dibaca; jumla
 
 Jalankan ukuran panggilan (bukan masa Google sebenar): `node tests/grid-cache.test.js --measure`.
 
-- **PASS:** 266 ujian tempatan (238 asal + 28 baharu), termasuk keselamatan statik CSP dan kawalan sesi/peranan.
+- **PASS:** 271 ujian tempatan (238 asal + 33 ujian grid/cache), termasuk keselamatan statik CSP dan kawalan sesi/peranan.
 - **FAIL:** 0 dalam suite tempatan.
 - **NOT VERIFIED:** latensi Google sebenar, eksekusi Google bertindih, kuota dan cache pada Apps Script sebenar. Simulasi susunan pembaca/penulis bukan bukti concurrency Google.
 - **Status penghantaran:** branch/PR sahaja; tiada deployment Apps Script, perubahan data rasmi atau Script Properties. Kontrak API dan pengiraan akademik tidak berubah. Pulihkan `Code.gs` sebelum perubahan ini untuk membatalkan cadangan kod; backend live belum disentuh.

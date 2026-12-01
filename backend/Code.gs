@@ -524,9 +524,11 @@ function gridData_(data, classId, unitCode, unitId) {
   var cache = CacheService.getScriptCache(), key = gridCacheKey_(classId, unitCode);
   var grid = readGridCache_(cache, key, unitId);
   if (grid) return grid;
-  // Kunci yang SAMA dengan marks.set: bacaan lama tidak boleh mengisi semula cache selepas simpan.
+  // Hanya pengisian cache perlu kunci yang sama dengan marks.set.
   var lock = LockService.getScriptLock();
-  lock.waitLock(10000);
+  // Jangan beratur lama di belakang kelas lain. Bacaan ini mungkin bertindih dengan writer,
+  // jadi pulangkan terus tanpa mengisi cache dan tanpa melepaskan kunci yang tidak kita miliki.
+  if (!lock.tryLock(2000)) return buildGrid_(data, classId, unitId);
   try {
     grid = readGridCache_(cache, key, unitId);
     if (grid) return grid; // permintaan lain mungkin sudah mengisi ketika kita menunggu
