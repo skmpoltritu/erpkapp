@@ -196,6 +196,9 @@
   .chip[aria-pressed="true"]:hover:not(:disabled) { background: var(--yellow); color: #14194A; }
   .pill.NONE { background: rgba(255,255,255,.07); color: var(--muted); }
   .grow.wd .sname button { opacity: .6; }
+  .chip.go { background: var(--yellow); color: #14194A; border-color: var(--yellow); font-weight: 700; }
+  .chip.go:disabled { background: transparent; color: var(--faint); border-color: rgba(255,255,255,.2); }
+  .num-in.bad.dirty, .kk-btn.bad { box-shadow: none; }
   .notice.err { border-color: rgba(255,90,105,.6); background: rgba(224,8,29,.2); color: #FFD5D9; }
   .grid-scroll:focus-visible { outline: 2px solid var(--yellow); outline-offset: 2px; }
   .kv { display: grid; grid-template-columns: 190px 1fr; gap: 6px 14px; font-size: 14px; margin: 10px 0; }
@@ -221,7 +224,7 @@
   </header>
 
   <main class="wrap">
-    <div class="notice"><strong>Paparan baca sahaja.</strong> Data diambil terus daripada eRPK_DATA. Kemasukan markah belum dibuka dalam eRPK; ia menunggu pengesahan penyelaras. Sementara ini semua cikgu boleh melihat semua kelas. KA, PA dan Akhir belum dipaparkan kerana peraturan pengiraan belum disahkan.</div>
+    <div class="notice" id="modeNote">Memuatkan…</div>
     <div class="notice" id="archNote" hidden></div>
     <div class="notice" id="msg" role="status" hidden></div>
 
@@ -244,6 +247,11 @@
     <section class="panel glass grid-panel" aria-label="Grid markah">
       <div class="gp-head">
         <div><h2 id="gTitle"></h2><div class="small muted" id="gSummary"></div></div>
+        <div class="selrow" id="saveBar" hidden>
+          <span class="small" id="svInfo" role="status"></span>
+          <button class="chip" id="dcBtn" type="button" disabled>Buang</button>
+          <button class="chip go" id="svBtn" type="button" disabled>Simpan</button>
+        </div>
       </div>
       <div class="legend">
         <span><i class="sw" style="background:rgba(254,237,10,.12);border-color:rgba(254,237,10,.55)"></i>Belum diisi (kelas aktif)</span>
@@ -252,7 +260,7 @@
         <span><i class="r2" style="position:static;display:inline-block">R2</i>Penilaian semula (attempt 2 aktif, attempt 1 kekal dalam sejarah)</span>
       </div>
       <div class="grid-scroll" tabindex="0" role="region" aria-label="Grid markah pelajar (boleh tatal)"><div id="grid"></div></div>
-      <div class="help">Paparan baca sahaja. Klik nama pelajar untuk ringkasan di bawah. Item KK ialah status Dinilai atau Belum, tanpa skor.</div>
+      <div class="help" id="gHelp"></div>
     </section>
 
     <section class="panel glass" aria-label="Senarai item unit" id="paperPanel">
@@ -262,7 +270,7 @@
 
     <section class="panel glass" aria-label="Pelajar dipilih" id="lifePanel"></section>
   </main>
-  <footer>Jabatan Perkhidmatan Veterinar · Institut Teknologi Unggas · Paparan baca sahaja</footer>
+  <footer>Jabatan Perkhidmatan Veterinar · Institut Teknologi Unggas · eRPK</footer>
 </div>
 
 <script>
