@@ -50,7 +50,7 @@ function freshEnv(userRows, claimsByToken = {}, opts = {}) {
     },
     CacheService: { getScriptCache: () => ({ put: (k, v, ttl) => { cache.set(k, v); cache.ttls.set(k, ttl); }, get: k => cache.get(k) ?? null, remove: k => cache.delete(k) }) },
     LockService: { getScriptLock: () => ({ waitLock() { locks.wait++; if (locks.onWait) locks.onWait(); }, releaseLock() { locks.release++; } }) },
-    PropertiesService: { getScriptProperties: () => ({ getProperty: () => 'TEST_ID' }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: k => (opts.props && Object.prototype.hasOwnProperty.call(opts.props, k) ? opts.props[k] : 'TEST_ID') }) },
     SpreadsheetApp: { openById: () => ({ getSheetByName: n => sheets[n] || null }) },
     UrlFetchApp: { fetch: url => {
       const tok = decodeURIComponent(url.split('id_token=')[1]);
